@@ -9,7 +9,7 @@ import { HeroSlider } from '@/components/home/HeroSlider';
 import { Testimonials } from '@/components/home/Testimonials';
 import { InstagramReels } from '@/components/home/InstagramReels';
 
-export const dynamic = 'force-dynamic';
+export const revalidate = 30;
 
 export default async function HomePage() {
   const [products, categories, testimonials, reels] = await Promise.all([

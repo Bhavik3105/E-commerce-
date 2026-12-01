@@ -1,37 +1,37 @@
+import { unstable_cache } from 'next/cache';
 import type { Category, Product } from '@/types';
-import { apiBase } from '@/lib/api';
+import { readJson, readStore, remember } from '@/lib/store-cache';
 
-export async function fetchProducts(): Promise<Product[]> {
-  try {
-    const response = await fetch(`${apiBase()}/api/products`, { cache: 'no-store' });
-    if (!response.ok) return [];
-    const body = (await response.json()) as { data?: Product[] };
-    return (body.data ?? []).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-  } catch {
-    return [];
-  }
+async function loadProducts(): Promise<Product[]> {
+  const body = await readJson<{ data?: Product[] }>('/api/products');
+  return (body?.data ?? []).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 }
 
-export async function fetchCategories(): Promise<Category[]> {
-  try {
-    const response = await fetch(`${apiBase()}/api/categories`, { cache: 'no-store' });
-    if (!response.ok) return [];
-    const body = (await response.json()) as { data?: Category[] };
-    return body.data ?? [];
-  } catch {
-    return [];
-  }
+async function loadCategories(): Promise<Category[]> {
+  const body = await readJson<{ data?: Category[] }>('/api/categories');
+  return body?.data ?? [];
 }
 
-export async function fetchProduct(slug: string): Promise<Product | null> {
-  try {
-    const response = await fetch(`${apiBase()}/api/products/${slug}`, { cache: 'no-store' });
-    if (!response.ok) return null;
-    const body = (await response.json()) as { data?: Product };
-    return body.data ?? null;
-  } catch {
-    return null;
-  }
+async function loadProduct(slug: string): Promise<Product | null> {
+  const body = await readJson<{ data?: Product }>(`/api/products/${slug}`);
+  return body?.data ?? null;
+}
+
+const productsCached = remember('jummip-products', loadProducts);
+const categoriesCached = remember('jummip-categories', loadCategories);
+const productBySlug = unstable_cache(loadProduct, ['jummip-product'], { revalidate: 30 });
+
+export function fetchProducts(): Promise<Product[]> {
+  return readStore(productsCached, []);
+}
+
+export function fetchCategories(): Promise<Category[]> {
+  return readStore(categoriesCached, []);
+}
+
+export function fetchProduct(slug: string): Promise<Product | null> {
+  const load = process.env.NODE_ENV === 'development' ? () => loadProduct(slug) : () => productBySlug(slug);
+  return readStore(load, null);
 }
 
 export function productsForCategory(products: Product[], slug: string): Product[] {

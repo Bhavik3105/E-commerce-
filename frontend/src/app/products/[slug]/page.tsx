@@ -11,7 +11,7 @@ interface ProductPageProps {
   };
 }
 
-export const dynamic = 'force-dynamic';
+export const revalidate = 30;
 
 export async function generateMetadata({ params }: ProductPageProps) {
   const product = await fetchProduct(params.slug);

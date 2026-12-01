@@ -1,5 +1,5 @@
-import { apiBase } from '@/lib/api';
 import type { StoreReel } from '@/components/home/InstagramReels';
+import { readJson, readStore, remember } from '@/lib/store-cache';
 
 export interface StoreTestimonial {
   id: string;
@@ -49,25 +49,24 @@ export const sampleTestimonials: StoreTestimonial[] = [
   },
 ];
 
-export async function fetchTestimonials(): Promise<StoreTestimonial[]> {
-  try {
-    const response = await fetch(`${apiBase()}/api/testimonials`, { cache: 'no-store' });
-    if (!response.ok) return sampleTestimonials;
-    const body = (await response.json()) as { data?: StoreTestimonial[] };
-    const saved = body.data ?? [];
-    return saved.length > 0 ? saved : sampleTestimonials;
-  } catch {
-    return sampleTestimonials;
-  }
+async function loadTestimonials(): Promise<StoreTestimonial[]> {
+  const body = await readJson<{ data?: StoreTestimonial[] }>('/api/testimonials');
+  const saved = body?.data ?? [];
+  return saved.length > 0 ? saved : sampleTestimonials;
 }
 
-export async function fetchReels(): Promise<StoreReel[]> {
-  try {
-    const response = await fetch(`${apiBase()}/api/reels`, { cache: 'no-store' });
-    if (!response.ok) return [];
-    const body = (await response.json()) as { data?: StoreReel[] };
-    return body.data ?? [];
-  } catch {
-    return [];
-  }
+async function loadReels(): Promise<StoreReel[]> {
+  const body = await readJson<{ data?: StoreReel[] }>('/api/reels');
+  return body?.data ?? [];
+}
+
+const testimonialsCached = remember('jummip-testimonials', loadTestimonials);
+const reelsCached = remember('jummip-reels', loadReels);
+
+export function fetchTestimonials(): Promise<StoreTestimonial[]> {
+  return readStore(testimonialsCached, sampleTestimonials);
+}
+
+export function fetchReels(): Promise<StoreReel[]> {
+  return readStore(reelsCached, []);
 }

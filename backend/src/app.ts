@@ -18,17 +18,23 @@ export const app = express();
 
 let connecting: Promise<void> | null = null;
 
+export function warmDb() {
+  if (!config.mongoUri || connecting) return;
+  const pending = (async () => {
+    await connectDb();
+    await Product.updateMany({ showOnHome: { $exists: false } }, { $set: { showOnHome: true } });
+  })();
+  connecting = pending;
+  pending.catch((err) => {
+    console.error(err);
+    if (connecting === pending) connecting = null;
+  });
+}
+
 app.use(async (_req, _res, next) => {
   try {
-    if (config.mongoUri) {
-      if (!connecting) {
-        connecting = (async () => {
-          await connectDb();
-          await Product.updateMany({ showOnHome: { $exists: false } }, { $set: { showOnHome: true } });
-        })();
-      }
-      await connecting;
-    }
+    warmDb();
+    if (connecting) await connecting;
     next();
   } catch (err) {
     connecting = null;

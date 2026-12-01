@@ -11,7 +11,7 @@ interface ProductsPageProps {
   };
 }
 
-export const dynamic = 'force-dynamic';
+export const revalidate = 30;
 
 export const metadata = {
   title: 'All Products | Jummip Garments',

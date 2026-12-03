@@ -9,6 +9,7 @@ import { Category, toPublicCategory } from '../models/Category';
 import { Testimonial, toPublicTestimonial } from '../models/Testimonial';
 import { Reel, toPublicReel } from '../models/Reel';
 import { instagramReelCode } from '../lib/instagram-reel';
+import { Customer } from '../models/Customer';
 import { Order, toPublicOrder, type OrderDoc } from '../models/Order';
 import { Product, toPublicProduct, type ProductDoc } from '../models/Product';
 import { cancelReasonLabel, cancelReasonValues, refundNote } from '../lib/cancel-reasons';
@@ -62,6 +63,30 @@ export const adminRouter = Router();
 
 const shipmentBody = z.object({
   shipmentStatus: z.enum(['not_shipped', 'shipped', 'delivered']),
+});
+
+adminRouter.get('/leads', requireAdmin, requireDb, async (_req, res, next) => {
+  try {
+    const [customers, total] = await Promise.all([
+      Customer.find().select('name email phone createdAt').sort({ createdAt: -1 }).limit(500),
+      Customer.countDocuments(),
+    ]);
+    res.json({
+      total,
+      data: customers.map((customer) => {
+        const created = customer.get('createdAt');
+        return {
+          id: customer._id.toString(),
+          name: customer.name,
+          email: customer.email,
+          phone: customer.phone,
+          createdAt: created instanceof Date ? created.toISOString() : '',
+        };
+      }),
+    });
+  } catch (err) {
+    next(err);
+  }
 });
 
 adminRouter.get('/orders', requireAdmin, requireDb, async (_req, res, next) => {
@@ -198,6 +223,8 @@ const reservedSlugs = new Set([
   'reset-password',
   'testimonials',
   'reels',
+  'lead',
+  'leads',
 ]);
 
 adminRouter.post('/categories', requireAdmin, requireDb, async (req, res, next) => {

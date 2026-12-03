@@ -9,6 +9,7 @@ import { pageSections } from '@/lib/dashboard';
 import { OrderDesk } from '@/components/admin/OrderDesk';
 import { TestimonialDesk } from '@/components/admin/TestimonialDesk';
 import { ReelDesk } from '@/components/admin/ReelDesk';
+import { LeadDesk } from '@/components/admin/LeadDesk';
 import { apiBase } from '@/lib/api';
 const tokenKey = 'jummip-admin-token';
 
@@ -138,7 +139,7 @@ function PhotoField({
 }
 
 function pageHref(section: string): string {
-  if (section === 'home' || section === 'testimonials' || section === 'reels') return '/';
+  if (section === 'home' || section === 'testimonials' || section === 'reels' || section === 'leads') return '/';
   if (section === 'shop') return '/products';
   return `/category/${section}`;
 }
@@ -457,6 +458,7 @@ export function Dashboard({ section }: { section: string }) {
   }
 
   const isOrders = section === 'orders';
+  const isLeads = section === 'leads';
   const isTestimonials = section === 'testimonials';
   const isReels = section === 'reels';
   const page = pageSections.find((item) => item.id === section);
@@ -516,6 +518,16 @@ export function Dashboard({ section }: { section: string }) {
                 <span>Orders</span>
               </Link>
             </li>
+            <li>
+              <Link
+                href="/admin/leads"
+                className={`flex items-center justify-between rounded-lg px-3 py-2.5 text-sm ${
+                  isLeads ? 'bg-white text-neutral-950' : 'text-neutral-200 hover:bg-white/10'
+                }`}
+              >
+                <span>Lead</span>
+              </Link>
+            </li>
             {pageSections.map((item) => {
               const active = item.id === section;
               return (
@@ -562,7 +574,7 @@ export function Dashboard({ section }: { section: string }) {
             Add collection
           </button>
         </div>
-        {!isOrders && (
+        {!isOrders && !isLeads && (
           <div className="px-5 py-4">
             <Link href={pageHref(section)} className="text-sm text-primary-300 hover:text-white">
               Open this store page
@@ -574,14 +586,18 @@ export function Dashboard({ section }: { section: string }) {
       <section className="px-4 py-6 sm:px-8">
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div>
-            <h1 className="text-2xl font-bold text-neutral-900">{isOrders ? 'Orders' : current?.label ?? 'Collection'}</h1>
+            <h1 className="text-2xl font-bold text-neutral-900">
+              {isOrders ? 'Orders' : isLeads ? 'Lead' : current?.label ?? 'Collection'}
+            </h1>
             <p className="mt-1 max-w-2xl text-sm text-neutral-500">
               {isOrders
                 ? 'Change the delivery status after a payment. The customer sees it on their account and receives an email.'
-                : current?.blurb ?? 'This collection is not on the store yet. Add it from the sidebar.'}
+                : isLeads
+                  ? 'People who created an account. Name, mobile number, and email are saved here as a lead.'
+                  : current?.blurb ?? 'This collection is not on the store yet. Add it from the sidebar.'}
             </p>
           </div>
-          {!isOrders && !isTestimonials && !isReels && (
+          {!isOrders && !isLeads && !isTestimonials && !isReels && (
             <div className="flex flex-wrap gap-2">
               {collection && (
                 <button
@@ -614,6 +630,8 @@ export function Dashboard({ section }: { section: string }) {
 
         {isOrders ? (
           <OrderDesk token={token} />
+        ) : isLeads ? (
+          <LeadDesk token={token} />
         ) : isTestimonials ? (
           <TestimonialDesk token={token} collections={collections.map((item) => item.name)} />
         ) : isReels ? (

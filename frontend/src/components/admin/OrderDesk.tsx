@@ -116,6 +116,31 @@ function orderDate(value: string): string {
   });
 }
 
+function dayStart(value: string): number {
+  const [year, month, day] = value.split('-').map(Number);
+  return new Date(year, month - 1, day).getTime();
+}
+
+function dayEnd(value: string): number {
+  const [year, month, day] = value.split('-').map(Number);
+  return new Date(year, month - 1, day, 23, 59, 59, 999).getTime();
+}
+
+function inDateRange(createdAt: string, from: string, to: string): boolean {
+  if (!from && !to) return true;
+  const time = Date.parse(createdAt);
+  if (Number.isNaN(time)) return false;
+  let start = from ? dayStart(from) : null;
+  let end = to ? dayEnd(to) : null;
+  if (from && to && dayStart(from) > dayStart(to)) {
+    start = dayStart(to);
+    end = dayEnd(from);
+  }
+  if (start !== null && time < start) return false;
+  if (end !== null && time > end) return false;
+  return true;
+}
+
 export function OrderDesk({ token }: { token: string }) {
   const [orders, setOrders] = useState<DeskOrder[]>([]);
   const [choices, setChoices] = useState<Record<string, ShipmentStatus>>({});
@@ -128,11 +153,16 @@ export function OrderDesk({ token }: { token: string }) {
   const [query, setQuery] = useState('');
   const [sort, setSort] = useState<SortKey>('newest');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
+  const [fromDate, setFromDate] = useState('');
+  const [toDate, setToDate] = useState('');
 
   const visibleOrders = useMemo(() => {
     const needle = query.trim().toLowerCase();
     const filtered = orders.filter(
-      (order) => (statusFilter === 'all' || orderState(order) === statusFilter) && matchesQuery(order, needle)
+      (order) =>
+        (statusFilter === 'all' || orderState(order) === statusFilter) &&
+        matchesQuery(order, needle) &&
+        inDateRange(order.createdAt, fromDate, toDate)
     );
     const sorted = [...filtered];
     sorted.sort((left, right) => {
@@ -144,7 +174,7 @@ export function OrderDesk({ token }: { token: string }) {
       return Date.parse(right.createdAt) - Date.parse(left.createdAt);
     });
     return sorted;
-  }, [orders, query, sort, statusFilter]);
+  }, [orders, query, sort, statusFilter, fromDate, toDate]);
 
   useEffect(() => {
     if (!printing) return;
@@ -318,13 +348,45 @@ export function OrderDesk({ token }: { token: string }) {
                 ))}
               </select>
             </label>
+            <label className="text-sm font-medium text-neutral-700">
+              From
+              <input
+                type="date"
+                value={fromDate}
+                onChange={(event) => setFromDate(event.target.value)}
+                className="mt-1 block rounded-lg border border-neutral-300 px-3 py-2 font-normal"
+              />
+            </label>
+            <label className="text-sm font-medium text-neutral-700">
+              To
+              <input
+                type="date"
+                value={toDate}
+                onChange={(event) => setToDate(event.target.value)}
+                className="mt-1 block rounded-lg border border-neutral-300 px-3 py-2 font-normal"
+              />
+            </label>
+            {(fromDate || toDate) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setFromDate('');
+                  setToDate('');
+                }}
+                className="rounded-lg border border-neutral-300 px-3 py-2 text-sm font-semibold text-neutral-700"
+              >
+                Clear dates
+              </button>
+            )}
             <p className="pb-2 text-sm text-neutral-500">
-              {visibleOrders.length} of {orders.length}
+              {fromDate || toDate
+                ? `${visibleOrders.length} ${visibleOrders.length === 1 ? 'order' : 'orders'} in the selected dates`
+                : `${visibleOrders.length} of ${orders.length}`}
             </p>
           </div>
           {visibleOrders.length === 0 ? (
             <div className="rounded-2xl border border-neutral-200 bg-white p-6 text-sm text-neutral-500">
-              No orders match this search or filter.
+              No orders match this search, date, or filter.
             </div>
           ) : (
             visibleOrders.map((order) => (

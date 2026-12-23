@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import mongoose from 'mongoose';
 import multer from 'multer';
 import { z } from 'zod';
 import { config } from '../config';
@@ -8,6 +9,7 @@ import { requireDb } from '../middleware/error';
 import { Category, toPublicCategory } from '../models/Category';
 import { Testimonial, toPublicTestimonial } from '../models/Testimonial';
 import { Reel, toPublicReel } from '../models/Reel';
+import { SpecialOffer, defaultSpecialOffer, toPublicSpecialOffer } from '../models/SpecialOffer';
 import { instagramReelCode } from '../lib/instagram-reel';
 import { Customer } from '../models/Customer';
 import { Order, toPublicOrder, type OrderDoc } from '../models/Order';
@@ -225,6 +227,9 @@ const reservedSlugs = new Set([
   'reels',
   'lead',
   'leads',
+  'sale',
+  'special-offer',
+  'special-offers',
 ]);
 
 adminRouter.post('/categories', requireAdmin, requireDb, async (req, res, next) => {
@@ -515,6 +520,59 @@ adminRouter.delete('/reels/:id', requireAdmin, requireDb, async (req, res, next)
       return;
     }
     res.status(204).send();
+  } catch (err) {
+    next(err);
+  }
+});
+
+const specialOfferBody = z.object({
+  label: z.string().trim().min(2).max(40),
+  heading: z.string().trim().min(4).max(80),
+  offerPercent: z.number().int().min(1).max(90),
+  description: z.string().trim().min(10).max(240),
+  productIds: z.array(z.string().trim().min(1)).max(2),
+});
+
+adminRouter.get('/special-offer', requireAdmin, requireDb, async (_req, res, next) => {
+  try {
+    const offer = await SpecialOffer.findOne().sort({ updatedAt: -1 });
+    res.json({ data: offer ? toPublicSpecialOffer(offer) : defaultSpecialOffer });
+  } catch (err) {
+    next(err);
+  }
+});
+
+adminRouter.put('/special-offer', requireAdmin, requireDb, async (req, res, next) => {
+  try {
+    const parsed = specialOfferBody.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ message: 'Check the special offer details', errors: issues(parsed.error.issues) });
+      return;
+    }
+    const uniqueIds = [...new Set(parsed.data.productIds)];
+    if (uniqueIds.some((id) => !mongoose.isValidObjectId(id))) {
+      res.status(400).json({ message: 'Choose products that are still in the store.' });
+      return;
+    }
+    if (uniqueIds.length > 0) {
+      const found = await Product.countDocuments({ _id: { $in: uniqueIds } });
+      if (found !== uniqueIds.length) {
+        res.status(400).json({ message: 'Choose products that are still in the store.' });
+        return;
+      }
+    }
+    const offer = await SpecialOffer.findOneAndUpdate(
+      {},
+      {
+        label: parsed.data.label,
+        heading: parsed.data.heading,
+        offerPercent: parsed.data.offerPercent,
+        description: parsed.data.description,
+        productIds: uniqueIds,
+      },
+      { new: true, upsert: true, setDefaultsOnInsert: true }
+    );
+    res.json({ data: toPublicSpecialOffer(offer) });
   } catch (err) {
     next(err);
   }

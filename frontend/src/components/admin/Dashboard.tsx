@@ -10,6 +10,7 @@ import { OrderDesk } from '@/components/admin/OrderDesk';
 import { TestimonialDesk } from '@/components/admin/TestimonialDesk';
 import { ReelDesk } from '@/components/admin/ReelDesk';
 import { LeadDesk } from '@/components/admin/LeadDesk';
+import { SpecialOfferDesk } from '@/components/admin/SpecialOfferDesk';
 import { apiBase } from '@/lib/api';
 const tokenKey = 'jummip-admin-token';
 
@@ -139,7 +140,8 @@ function PhotoField({
 }
 
 function pageHref(section: string): string {
-  if (section === 'home' || section === 'testimonials' || section === 'reels' || section === 'leads') return '/';
+  if (section === 'home' || section === 'testimonials' || section === 'reels' || section === 'leads' || section === 'special-offers') return '/';
+  if (section === 'sale') return '/sale';
   if (section === 'shop') return '/products';
   return `/category/${section}`;
 }
@@ -461,6 +463,7 @@ export function Dashboard({ section }: { section: string }) {
   const isLeads = section === 'leads';
   const isTestimonials = section === 'testimonials';
   const isReels = section === 'reels';
+  const isSpecialOffers = section === 'special-offers';
   const page = pageSections.find((item) => item.id === section);
   const collection = collections.find((item) => item.slug === section);
   const current = isTestimonials
@@ -528,6 +531,16 @@ export function Dashboard({ section }: { section: string }) {
                 <span>Lead</span>
               </Link>
             </li>
+            <li>
+              <Link
+                href="/admin/special-offers"
+                className={`flex items-center justify-between rounded-lg px-3 py-2.5 text-sm ${
+                  isSpecialOffers ? 'bg-white text-neutral-950' : 'text-neutral-200 hover:bg-white/10'
+                }`}
+              >
+                <span>Special offers</span>
+              </Link>
+            </li>
             {pageSections.map((item) => {
               const active = item.id === section;
               return (
@@ -576,7 +589,7 @@ export function Dashboard({ section }: { section: string }) {
         </div>
         {!isOrders && !isLeads && (
           <div className="px-5 py-4">
-            <Link href={pageHref(section)} className="text-sm text-primary-300 hover:text-white">
+            <Link href={isSpecialOffers ? '/' : pageHref(section)} className="text-sm text-primary-300 hover:text-white">
               Open this store page
             </Link>
           </div>
@@ -587,17 +600,19 @@ export function Dashboard({ section }: { section: string }) {
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div>
             <h1 className="text-2xl font-bold text-neutral-900">
-              {isOrders ? 'Orders' : isLeads ? 'Lead' : current?.label ?? 'Collection'}
+              {isOrders ? 'Orders' : isLeads ? 'Lead' : isSpecialOffers ? 'Special offers' : current?.label ?? 'Collection'}
             </h1>
             <p className="mt-1 max-w-2xl text-sm text-neutral-500">
               {isOrders
                 ? 'Change the delivery status after a payment. The customer sees it on their account and receives an email.'
                 : isLeads
                   ? 'People who created an account. Name, mobile number, and email are saved here as a lead.'
-                  : current?.blurb ?? 'This collection is not on the store yet. Add it from the sidebar.'}
+                  : isSpecialOffers
+                    ? 'Change the homepage offer text and percent, and choose the products shown on the right of the banner.'
+                    : current?.blurb ?? 'This collection is not on the store yet. Add it from the sidebar.'}
             </p>
           </div>
-          {!isOrders && !isLeads && !isTestimonials && !isReels && (
+          {!isOrders && !isLeads && !isTestimonials && !isReels && !isSpecialOffers && (
             <div className="flex flex-wrap gap-2">
               {collection && (
                 <button
@@ -636,6 +651,8 @@ export function Dashboard({ section }: { section: string }) {
           <TestimonialDesk token={token} collections={collections.map((item) => item.name)} />
         ) : isReels ? (
           <ReelDesk token={token} />
+        ) : isSpecialOffers ? (
+          <SpecialOfferDesk token={token} products={products} />
         ) : (
           <>
         {message && <p className="mt-4 text-sm text-neutral-700">{message}</p>}

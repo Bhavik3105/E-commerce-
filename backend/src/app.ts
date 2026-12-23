@@ -12,6 +12,7 @@ import { accountRouter } from './routes/account';
 import { adminRouter } from './routes/admin';
 import { testimonialRouter } from './routes/testimonials';
 import { reelRouter } from './routes/reels';
+import { specialOfferRouter } from './routes/special-offer';
 import { errorHandler, notFound } from './middleware/error';
 
 export const app = express();
@@ -58,6 +59,7 @@ app.use('/api/orders', orderRouter);
 app.use('/api/account', accountRouter);
 app.use('/api/testimonials', testimonialRouter);
 app.use('/api/reels', reelRouter);
+app.use('/api/special-offer', specialOfferRouter);
 app.use('/api/admin', adminRouter);
 
 app.use(notFound);

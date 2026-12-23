@@ -2,7 +2,7 @@ import Link from 'next/link';
 import Image from 'next/image';
 import { fetchCategories, fetchProducts, homeProducts } from '@/lib/catalogue';
 import { fetchReels, fetchTestimonials } from '@/lib/testimonials';
-import { getDiscountPercent } from '@/lib/utils';
+import { fetchSpecialOffer, offerHeading } from '@/lib/special-offer';
 import { ProductGrid } from '@/components/product/ProductGrid';
 import { CategoryCard } from '@/components/category/CategoryCard';
 import { HeroSlider } from '@/components/home/HeroSlider';
@@ -12,17 +12,18 @@ import { InstagramReels } from '@/components/home/InstagramReels';
 export const revalidate = 30;
 
 export default async function HomePage() {
-  const [products, categories, testimonials, reels] = await Promise.all([
+  const [products, categories, testimonials, reels, offer] = await Promise.all([
     fetchProducts(),
     fetchCategories(),
     fetchTestimonials(),
     fetchReels(),
+    fetchSpecialOffer(),
   ]);
   const saleProducts = products.filter((product) => product.salePrice && product.isActive).slice(0, 4);
-  const maxSalePercent = saleProducts.reduce((max, product) => {
-    if (!product.salePrice) return max;
-    return Math.max(max, getDiscountPercent(product.price, product.salePrice));
-  }, 0);
+  const chosen = offer.productIds
+    .map((id) => products.find((product) => product.id === id && product.isActive))
+    .filter((product): product is (typeof products)[number] => Boolean(product));
+  const bannerProducts = (chosen.length > 0 ? chosen : saleProducts).slice(0, 2);
 
   return (
     <div className="pb-16">
@@ -130,22 +131,22 @@ export default async function HomePage() {
 
       <InstagramReels reels={reels} />
 
-      {saleProducts.length > 0 && (
+      {bannerProducts.length > 0 && (
       <section className="container">
         <div className="relative rounded-2xl overflow-hidden bg-primary-900 text-white p-8 sm:p-12 md:p-16 flex flex-col md:flex-row items-center justify-between gap-8">
           <div className="space-y-4 max-w-xl text-center md:text-left">
             <span className="text-xs font-semibold uppercase tracking-wider text-primary-300">
-              Limited Time Deals
+              {offer.label}
             </span>
             <h2 className="text-3xl sm:text-4xl font-bold tracking-tight">
-              Up to {maxSalePercent}% Off on Selected Styles
+              {offerHeading(offer)}
             </h2>
             <p className="text-sm sm:text-base text-primary-200">
-              Upgrade your seasonal wardrobe with premium fabrics at unbeatable prices. Shop the sale before stocks run out.
+              {offer.description}
             </p>
             <div className="pt-2">
               <Link
-                href="/products"
+                href="/sale"
                 className="inline-flex items-center justify-center px-6 py-3 rounded-lg text-sm font-semibold text-neutral-900 bg-white hover:bg-neutral-100 transition-colors shadow-md"
               >
                 Shop Sale Items
@@ -154,7 +155,7 @@ export default async function HomePage() {
           </div>
 
           <div className="w-full md:w-auto flex-shrink-0 grid grid-cols-2 gap-4">
-            {saleProducts.slice(0, 2).map((item) => (
+            {bannerProducts.map((item) => (
               <div
                 key={item.id}
                 className="w-36 sm:w-44 bg-white/10 backdrop-blur-md rounded-xl p-3 border border-white/10 text-center"
@@ -191,7 +192,7 @@ export default async function HomePage() {
               <p className="text-sm text-neutral-500 mt-1">Great quality, even better prices</p>
             </div>
             <Link
-              href="/products"
+              href="/sale"
               className="text-xs sm:text-sm font-semibold text-primary-700 hover:text-primary-800 transition-colors"
             >
               View All &rarr;

@@ -23,10 +23,11 @@ export function Header() {
           <div className="relative w-9 h-9 rounded-full overflow-hidden border border-neutral-200 shadow-sm flex-shrink-0">
             <Image
               src="/logo.jpg"
-              alt="Jummip Logo"
+              alt="Jummip"
               fill
               className="object-cover"
               priority
+              unoptimized
             />
           </div>
           <span className="text-2xl font-extrabold tracking-tight text-neutral-900">

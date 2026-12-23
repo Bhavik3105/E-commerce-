@@ -34,9 +34,10 @@ export function Footer() {
               <div className="relative w-8 h-8 rounded-full overflow-hidden border border-neutral-200 flex-shrink-0">
                 <Image
                   src="/logo.jpg"
-                  alt="Jummip Logo"
+                  alt="Jummip"
                   fill
                   className="object-cover"
+                  unoptimized
                 />
               </div>
               <span className="text-2xl font-extrabold tracking-tight text-neutral-900">

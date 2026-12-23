@@ -513,7 +513,7 @@ export function OrderDesk({ token }: { token: string }) {
       {printing &&
         createPortal(
         <article className="order-print pointer-events-none fixed left-[-10000px] top-0 w-[800px] bg-white p-8 text-black">
-          <p className="text-xs font-semibold uppercase tracking-wider">Jummip</p>
+          <p className="text-xs font-semibold tracking-wider">Jummip</p>
           <h1 className="mt-1 text-2xl font-bold">Order {printing.orderNumber}</h1>
           <p className="mt-1 text-sm">
             {orderDate(printing.createdAt)} ·{' '}

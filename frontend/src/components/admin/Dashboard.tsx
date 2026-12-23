@@ -435,7 +435,7 @@ export function Dashboard({ section }: { section: string }) {
       <div className="min-h-screen bg-neutral-950 flex items-center justify-center px-4">
         <form onSubmit={signIn} className="w-full max-w-sm rounded-2xl bg-white p-8 shadow-xl space-y-5">
           <div>
-            <p className="text-xs font-semibold uppercase tracking-wider text-primary-700">Jummip</p>
+            <p className="text-xs font-semibold tracking-wider text-primary-700">Jummip</p>
             <h1 className="mt-1 text-2xl font-bold text-neutral-900">Dashboard</h1>
             <p className="mt-2 text-sm text-neutral-500">Sign in to add and edit products for the store pages.</p>
           </div>
@@ -485,7 +485,7 @@ export function Dashboard({ section }: { section: string }) {
     <div className="min-h-screen bg-neutral-100 md:grid md:grid-cols-[250px_1fr]">
       <aside className="bg-neutral-950 text-white md:sticky md:top-0 md:h-screen md:overflow-y-auto">
         <div className="px-5 py-6">
-          <p className="text-xs font-semibold uppercase tracking-wider text-primary-300">Jummip</p>
+          <p className="text-xs font-semibold tracking-wider text-primary-300">Jummip</p>
           <p className="mt-1 text-lg font-bold">Product pages</p>
         </div>
         <div className="px-3 pb-4">

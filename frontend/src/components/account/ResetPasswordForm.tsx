@@ -29,7 +29,7 @@ export function ResetPasswordForm() {
       setError(message);
       return;
     }
-    router.replace('/account');
+    router.replace('/account/profile');
   }
 
   if (!token) {

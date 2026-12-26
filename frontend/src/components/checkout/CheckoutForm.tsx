@@ -1,7 +1,8 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { CustomerInfo, DeliveryAddress } from '@/types';
+import type { SavedAddress } from '@/lib/account-context';
 
 export const INDIAN_STATES = [
   'Andhra Pradesh',
@@ -46,15 +47,19 @@ export interface CheckoutFormData {
   customer: CustomerInfo;
   deliveryAddress: DeliveryAddress;
   notes?: string;
+  saveAddress?: boolean;
 }
 
 interface CheckoutFormProps {
   onSubmit: (data: CheckoutFormData) => void;
   isLoading?: boolean;
   account: CustomerInfo;
+  savedAddresses?: SavedAddress[];
 }
 
-export function CheckoutForm({ onSubmit, isLoading = false, account }: CheckoutFormProps) {
+export function CheckoutForm({ onSubmit, isLoading = false, account, savedAddresses = [] }: CheckoutFormProps) {
+  const defaultAddress = savedAddresses.find((address) => address.isDefault) ?? savedAddresses[0];
+  const [selectedAddressId, setSelectedAddressId] = useState(defaultAddress?.id ?? 'new');
   const [formData, setFormData] = useState<CheckoutFormData>({
     customer: {
       name: account.name,
@@ -69,9 +74,22 @@ export function CheckoutForm({ onSubmit, isLoading = false, account }: CheckoutF
       pincode: '',
     },
     notes: '',
+    saveAddress: savedAddresses.length === 0,
   });
 
   const [errors, setErrors] = useState<Record<string, string>>({});
+  const usingSavedAddress = selectedAddressId !== 'new';
+
+  useEffect(() => {
+    if (savedAddresses.length === 0) {
+      setSelectedAddressId('new');
+      return;
+    }
+    if (selectedAddressId !== 'new' && !savedAddresses.some((address) => address.id === selectedAddressId)) {
+      const nextDefault = savedAddresses.find((address) => address.isDefault) ?? savedAddresses[0];
+      setSelectedAddressId(nextDefault.id);
+    }
+  }, [savedAddresses, selectedAddressId]);
 
   const validate = (): boolean => {
     const newErrors: Record<string, string> = {};
@@ -94,24 +112,25 @@ export function CheckoutForm({ onSubmit, isLoading = false, account }: CheckoutF
       newErrors['customer.phone'] = 'Enter a valid 10-digit mobile number';
     }
 
-    // Address validation
-    if (!formData.deliveryAddress.line1.trim()) {
-      newErrors['deliveryAddress.line1'] = 'Address is required';
-    }
+    if (!usingSavedAddress) {
+      if (!formData.deliveryAddress.line1.trim()) {
+        newErrors['deliveryAddress.line1'] = 'Address is required';
+      }
 
-    if (!formData.deliveryAddress.city.trim()) {
-      newErrors['deliveryAddress.city'] = 'City is required';
-    }
+      if (!formData.deliveryAddress.city.trim()) {
+        newErrors['deliveryAddress.city'] = 'City is required';
+      }
 
-    if (!formData.deliveryAddress.state) {
-      newErrors['deliveryAddress.state'] = 'State is required';
-    }
+      if (!formData.deliveryAddress.state) {
+        newErrors['deliveryAddress.state'] = 'State is required';
+      }
 
-    const cleanPincode = formData.deliveryAddress.pincode.replace(/\D/g, '');
-    if (!cleanPincode) {
-      newErrors['deliveryAddress.pincode'] = 'PIN code is required';
-    } else if (cleanPincode.length !== 6) {
-      newErrors['deliveryAddress.pincode'] = 'Enter a valid 6-digit PIN code';
+      const cleanPincode = formData.deliveryAddress.pincode.replace(/\D/g, '');
+      if (!cleanPincode) {
+        newErrors['deliveryAddress.pincode'] = 'PIN code is required';
+      } else if (cleanPincode.length !== 6) {
+        newErrors['deliveryAddress.pincode'] = 'Enter a valid 6-digit PIN code';
+      }
     }
 
     setErrors(newErrors);
@@ -120,9 +139,23 @@ export function CheckoutForm({ onSubmit, isLoading = false, account }: CheckoutF
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (validate()) {
-      onSubmit(formData);
+    if (!validate()) return;
+    const saved = savedAddresses.find((address) => address.id === selectedAddressId);
+    if (saved) {
+      onSubmit({
+        ...formData,
+        saveAddress: false,
+        deliveryAddress: {
+          line1: saved.line1,
+          line2: saved.line2,
+          city: saved.city,
+          state: saved.state,
+          pincode: saved.pincode,
+        },
+      });
+      return;
     }
+    onSubmit(formData);
   };
 
   return (
@@ -219,6 +252,55 @@ export function CheckoutForm({ onSubmit, isLoading = false, account }: CheckoutF
           Delivery Address
         </h3>
 
+        {savedAddresses.length > 0 && (
+          <div className="mb-4 space-y-2">
+            {savedAddresses.map((address) => (
+              <label
+                key={address.id}
+                className={`flex cursor-pointer gap-3 rounded-lg border p-3 ${
+                  selectedAddressId === address.id ? 'border-primary-600 bg-primary-50' : 'border-neutral-200'
+                }`}
+              >
+                <input
+                  type="radio"
+                  name="saved-address"
+                  checked={selectedAddressId === address.id}
+                  onChange={() => setSelectedAddressId(address.id)}
+                  className="mt-1"
+                />
+                <span className="text-sm text-neutral-700">
+                  <span className="font-semibold text-neutral-900">
+                    {address.label}
+                    {address.isDefault ? ' · Default' : ''}
+                  </span>
+                  <span className="mt-1 block">
+                    {address.line1}
+                    {address.line2 ? `, ${address.line2}` : ''}
+                  </span>
+                  <span className="block">
+                    {address.city}, {address.state} {address.pincode}
+                  </span>
+                </span>
+              </label>
+            ))}
+            <label
+              className={`flex cursor-pointer gap-3 rounded-lg border p-3 ${
+                selectedAddressId === 'new' ? 'border-primary-600 bg-primary-50' : 'border-neutral-200'
+              }`}
+            >
+              <input
+                type="radio"
+                name="saved-address"
+                checked={selectedAddressId === 'new'}
+                onChange={() => setSelectedAddressId('new')}
+                className="mt-1"
+              />
+              <span className="text-sm font-medium text-neutral-900">Use a new address</span>
+            </label>
+          </div>
+        )}
+
+        {!usingSavedAddress && (
         <div className="space-y-4">
           <div>
             <label className="block text-xs font-medium text-neutral-700 mb-1">
@@ -336,18 +418,28 @@ export function CheckoutForm({ onSubmit, isLoading = false, account }: CheckoutF
             </div>
           </div>
 
-          <div>
-            <label className="block text-xs font-medium text-neutral-700 mb-1">
-              Order Notes / Delivery Instructions <span className="text-neutral-400">(Optional)</span>
-            </label>
-            <textarea
-              rows={2}
-              value={formData.notes || ''}
-              onChange={(e) => setFormData({ ...formData, notes: e.target.value })}
-              placeholder="e.g. Ring the bell twice or leave with security."
-              className="w-full px-3.5 py-2 text-sm rounded-lg border border-neutral-300 focus:outline-none focus:ring-2 focus:ring-primary-500"
+          <label className="flex items-center gap-2 text-sm text-neutral-700">
+            <input
+              type="checkbox"
+              checked={Boolean(formData.saveAddress)}
+              onChange={(e) => setFormData({ ...formData, saveAddress: e.target.checked })}
             />
-          </div>
+            Save this address to my profile
+          </label>
+        </div>
+        )}
+
+        <div className="mt-4">
+          <label className="block text-xs font-medium text-neutral-700 mb-1">
+            Order Notes / Delivery Instructions <span className="text-neutral-400">(Optional)</span>
+          </label>
+          <textarea
+            rows={2}
+            value={formData.notes || ''}
+            onChange={(e) => setFormData({ ...formData, notes: e.target.value })}
+            placeholder="e.g. Ring the bell twice or leave with security."
+            className="w-full px-3.5 py-2 text-sm rounded-lg border border-neutral-300 focus:outline-none focus:ring-2 focus:ring-primary-500"
+          />
         </div>
       </div>
 

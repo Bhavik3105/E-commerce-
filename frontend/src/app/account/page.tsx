@@ -101,16 +101,24 @@ export default function AccountPage() {
             Signed in as {customer.name} ({customer.email})
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => {
-            logout();
-            router.push('/');
-          }}
-          className="rounded-lg border border-neutral-300 px-4 py-2 text-sm font-medium text-neutral-700 hover:bg-neutral-50"
-        >
-          Sign out
-        </button>
+        <div className="flex flex-wrap gap-2">
+          <Link
+            href="/account/profile"
+            className="rounded-lg border border-neutral-300 px-4 py-2 text-sm font-medium text-neutral-700 hover:bg-neutral-50"
+          >
+            My Profile
+          </Link>
+          <button
+            type="button"
+            onClick={() => {
+              logout();
+              router.push('/');
+            }}
+            className="rounded-lg border border-neutral-300 px-4 py-2 text-sm font-medium text-neutral-700 hover:bg-neutral-50"
+          >
+            Sign out
+          </button>
+        </div>
       </div>
 
       {orders.length === 0 ? (

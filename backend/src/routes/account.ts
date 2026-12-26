@@ -21,6 +21,23 @@ const loginSchema = z.object({
   password: credentials.password,
 });
 
+const addressSchema = z.object({
+  label: z.string().trim().min(1).max(40).optional(),
+  line1: z.string().trim().min(3).max(160),
+  line2: z.string().trim().max(160).optional(),
+  city: z.string().trim().min(2).max(80),
+  state: z.string().trim().min(2).max(80),
+  pincode: z.string().trim().regex(/^\d{6}$/, 'Enter a 6-digit PIN code'),
+  isDefault: z.boolean().optional(),
+});
+
+const profileSchema = z.object({
+  name: credentials.name,
+  phone: credentials.phone,
+});
+
+const MAX_ADDRESSES = 8;
+
 const resetNotice = 'If an account exists for that email, a reset link is on its way. It expires in 30 minutes.';
 const resetWindowMs = 15 * 60 * 1000;
 const resetHits = new Map<string, number[]>();
@@ -208,6 +225,135 @@ accountRouter.get('/orders', requireDb, requireCustomer, async (req, res, next) 
       paymentStatus: 'paid',
     }).sort({ createdAt: -1 });
     res.json({ data: orders.map((order) => toPublicOrder(order)) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+async function loadCustomer(id: string | undefined) {
+  if (!id) return null;
+  return Customer.findById(id);
+}
+
+function fieldErrors(issues: z.ZodIssue[]): Record<string, string> {
+  const errors: Record<string, string> = {};
+  for (const issue of issues) {
+    errors[issue.path.join('.') || 'body'] = issue.message;
+  }
+  return errors;
+}
+
+accountRouter.patch('/profile', requireDb, requireCustomer, async (req, res, next) => {
+  try {
+    const parsed = profileSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ message: 'Check the profile details.', errors: fieldErrors(parsed.error.issues) });
+      return;
+    }
+    const customer = await loadCustomer(req.customerAccount?.id);
+    if (!customer) {
+      res.status(401).json({ message: 'Sign in to continue.' });
+      return;
+    }
+    customer.name = parsed.data.name;
+    customer.phone = parsed.data.phone;
+    await customer.save();
+    res.json({ data: toPublicCustomer(customer) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+accountRouter.post('/addresses', requireDb, requireCustomer, async (req, res, next) => {
+  try {
+    const parsed = addressSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ message: 'Check the address details.', errors: fieldErrors(parsed.error.issues) });
+      return;
+    }
+    const customer = await loadCustomer(req.customerAccount?.id);
+    if (!customer) {
+      res.status(401).json({ message: 'Sign in to continue.' });
+      return;
+    }
+    if ((customer.addresses?.length ?? 0) >= MAX_ADDRESSES) {
+      res.status(400).json({ message: `You can save up to ${MAX_ADDRESSES} addresses.` });
+      return;
+    }
+    const makeDefault = parsed.data.isDefault || (customer.addresses?.length ?? 0) === 0;
+    if (makeDefault) {
+      for (const address of customer.addresses) address.isDefault = false;
+    }
+    customer.addresses.push({
+      label: parsed.data.label || 'Home',
+      line1: parsed.data.line1,
+      line2: parsed.data.line2 || '',
+      city: parsed.data.city,
+      state: parsed.data.state,
+      pincode: parsed.data.pincode,
+      isDefault: makeDefault,
+    });
+    await customer.save();
+    res.status(201).json({ data: toPublicCustomer(customer) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+accountRouter.patch('/addresses/:id', requireDb, requireCustomer, async (req, res, next) => {
+  try {
+    const parsed = addressSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ message: 'Check the address details.', errors: fieldErrors(parsed.error.issues) });
+      return;
+    }
+    const customer = await loadCustomer(req.customerAccount?.id);
+    if (!customer) {
+      res.status(401).json({ message: 'Sign in to continue.' });
+      return;
+    }
+    const addressId = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+    const address = customer.addresses.id(addressId);
+    if (!address) {
+      res.status(404).json({ message: 'That address is not on this account.' });
+      return;
+    }
+    address.label = parsed.data.label || address.label || 'Home';
+    address.line1 = parsed.data.line1;
+    address.line2 = parsed.data.line2 || '';
+    address.city = parsed.data.city;
+    address.state = parsed.data.state;
+    address.pincode = parsed.data.pincode;
+    if (parsed.data.isDefault) {
+      for (const entry of customer.addresses) entry.isDefault = entry._id.equals(address._id);
+    }
+    await customer.save();
+    res.json({ data: toPublicCustomer(customer) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+accountRouter.delete('/addresses/:id', requireDb, requireCustomer, async (req, res, next) => {
+  try {
+    const customer = await loadCustomer(req.customerAccount?.id);
+    if (!customer) {
+      res.status(401).json({ message: 'Sign in to continue.' });
+      return;
+    }
+    const addressId = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+    const address = customer.addresses.id(addressId);
+    if (!address) {
+      res.status(404).json({ message: 'That address is not on this account.' });
+      return;
+    }
+    const wasDefault = address.isDefault;
+    address.deleteOne();
+    if (wasDefault && customer.addresses.length > 0) {
+      customer.addresses[0].isDefault = true;
+    }
+    await customer.save();
+    res.json({ data: toPublicCustomer(customer) });
   } catch (err) {
     next(err);
   }

@@ -1,24 +1,51 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import Image from "next/image";
+import { useRouter } from "next/navigation";
 import { navLinks, siteConfig } from "@/lib/constants";
 import { useAccount } from "@/lib/account-context";
 import { useCart } from "@/lib/cart-context";
 import { cn } from "@/lib/utils";
 
 export function Header() {
+  const router = useRouter();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const accountMenuRef = useRef<HTMLDivElement>(null);
   const { totalItems, ready } = useCart();
-  const { customer, ready: accountReady } = useAccount();
-  const accountHref = accountReady && customer ? "/account" : "/login";
-  const accountLabel = accountReady && customer ? "Account" : "Login";
+  const { customer, ready: accountReady, logout } = useAccount();
+  const signedIn = Boolean(accountReady && customer);
+
+  useEffect(() => {
+    if (!accountMenuOpen) return;
+    function onPointerDown(event: MouseEvent) {
+      if (!accountMenuRef.current?.contains(event.target as Node)) {
+        setAccountMenuOpen(false);
+      }
+    }
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") setAccountMenuOpen(false);
+    }
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [accountMenuOpen]);
+
+  function signOut() {
+    setAccountMenuOpen(false);
+    setMobileMenuOpen(false);
+    logout();
+    router.push("/");
+  }
 
   return (
     <header className="sticky top-0 z-50 w-full border-b border-neutral-200 bg-white/95 backdrop-blur-sm">
       <div className="container flex h-16 items-center justify-between">
-        {/* Logo */}
         <Link href="/" className="flex items-center gap-2.5">
           <div className="relative w-9 h-9 rounded-full overflow-hidden border border-neutral-200 shadow-sm flex-shrink-0">
             <Image
@@ -35,7 +62,6 @@ export function Header() {
           </span>
         </Link>
 
-        {/* Desktop Navigation */}
         <nav className="hidden md:flex items-center gap-3.5 lg:gap-6 xl:gap-7" aria-label="Main navigation">
           {navLinks.map((link) => (
             <Link
@@ -48,15 +74,58 @@ export function Header() {
           ))}
         </nav>
 
-        {/* Right section: Cart + Mobile toggle */}
         <div className="flex items-center gap-2 sm:gap-4">
-          <Link
-            href={accountHref}
-            className="rounded-full px-3 py-2 text-xs font-semibold text-neutral-700 transition-colors hover:bg-neutral-100 hover:text-primary sm:text-sm"
-          >
-            {accountLabel}
-          </Link>
-          {/* Cart Icon */}
+          {signedIn ? (
+            <div className="relative" ref={accountMenuRef}>
+              <button
+                type="button"
+                className="rounded-full px-3 py-2 text-xs font-semibold text-neutral-700 transition-colors hover:bg-neutral-100 hover:text-primary sm:text-sm"
+                aria-expanded={accountMenuOpen}
+                aria-haspopup="menu"
+                onClick={() => setAccountMenuOpen((open) => !open)}
+              >
+                Account
+              </button>
+              {accountMenuOpen && (
+                <div
+                  role="menu"
+                  className="absolute right-0 mt-2 w-44 rounded-xl border border-neutral-200 bg-white py-1 shadow-lg"
+                >
+                  <Link
+                    href="/account/profile"
+                    role="menuitem"
+                    className="block px-4 py-2.5 text-sm text-neutral-700 hover:bg-neutral-50"
+                    onClick={() => setAccountMenuOpen(false)}
+                  >
+                    My Profile
+                  </Link>
+                  <Link
+                    href="/account"
+                    role="menuitem"
+                    className="block px-4 py-2.5 text-sm text-neutral-700 hover:bg-neutral-50"
+                    onClick={() => setAccountMenuOpen(false)}
+                  >
+                    Your Orders
+                  </Link>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="block w-full px-4 py-2.5 text-left text-sm text-neutral-700 hover:bg-neutral-50"
+                    onClick={signOut}
+                  >
+                    Sign out
+                  </button>
+                </div>
+              )}
+            </div>
+          ) : (
+            <Link
+              href="/login"
+              className="rounded-full px-3 py-2 text-xs font-semibold text-neutral-700 transition-colors hover:bg-neutral-100 hover:text-primary sm:text-sm"
+            >
+              Login
+            </Link>
+          )}
           <Link
             href="/cart"
             className="relative flex items-center justify-center rounded-full p-2 text-neutral-600 transition-colors hover:bg-neutral-100 hover:text-primary"
@@ -88,7 +157,6 @@ export function Header() {
             )}
           </Link>
 
-          {/* Mobile Menu Toggle */}
           <button
             type="button"
             className="flex items-center justify-center rounded-md p-2 text-neutral-600 transition-colors hover:bg-neutral-100 hover:text-primary md:hidden"
@@ -134,17 +202,14 @@ export function Header() {
         </div>
       </div>
 
-      {/* Mobile Menu Panel */}
       {mobileMenuOpen && (
         <>
-          {/* Backdrop */}
           <div
             className="fixed inset-0 top-16 z-40 bg-black/20 md:hidden"
             onClick={() => setMobileMenuOpen(false)}
             aria-hidden="true"
           />
 
-          {/* Slide-in panel */}
           <nav
             id="mobile-menu"
             className={cn(
@@ -154,15 +219,47 @@ export function Header() {
             aria-label="Mobile navigation"
           >
             <ul className="flex flex-col p-6 gap-1">
-              <li>
-                <Link
-                  href={accountHref}
-                  className="block rounded-lg px-4 py-3 text-base font-medium text-neutral-700 transition-colors hover:bg-neutral-100 hover:text-primary"
-                  onClick={() => setMobileMenuOpen(false)}
-                >
-                  {accountLabel}
-                </Link>
-              </li>
+              {signedIn ? (
+                <>
+                  <li>
+                    <Link
+                      href="/account/profile"
+                      className="block rounded-lg px-4 py-3 text-base font-medium text-neutral-700 transition-colors hover:bg-neutral-100 hover:text-primary"
+                      onClick={() => setMobileMenuOpen(false)}
+                    >
+                      My Profile
+                    </Link>
+                  </li>
+                  <li>
+                    <Link
+                      href="/account"
+                      className="block rounded-lg px-4 py-3 text-base font-medium text-neutral-700 transition-colors hover:bg-neutral-100 hover:text-primary"
+                      onClick={() => setMobileMenuOpen(false)}
+                    >
+                      Your Orders
+                    </Link>
+                  </li>
+                  <li>
+                    <button
+                      type="button"
+                      className="block w-full rounded-lg px-4 py-3 text-left text-base font-medium text-neutral-700 transition-colors hover:bg-neutral-100 hover:text-primary"
+                      onClick={signOut}
+                    >
+                      Sign out
+                    </button>
+                  </li>
+                </>
+              ) : (
+                <li>
+                  <Link
+                    href="/login"
+                    className="block rounded-lg px-4 py-3 text-base font-medium text-neutral-700 transition-colors hover:bg-neutral-100 hover:text-primary"
+                    onClick={() => setMobileMenuOpen(false)}
+                  >
+                    Login
+                  </Link>
+                </li>
+              )}
               {navLinks.map((link) => (
                 <li key={link.href}>
                   <Link

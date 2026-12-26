@@ -6,7 +6,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { useAccount } from '@/lib/account-context';
 
 function nextPath(value: string | null): string {
-  if (!value || !value.startsWith('/') || value.startsWith('//')) return '/account';
+  if (!value || !value.startsWith('/') || value.startsWith('//')) return '/account/profile';
   return value;
 }
 

@@ -25,7 +25,7 @@ type PaymentSession = {
 export default function CheckoutPage() {
   const router = useRouter();
   const { items, totalPrice, clearCart, ready } = useCart();
-  const { customer, ready: accountReady, token } = useAccount();
+  const { customer, ready: accountReady, token, saveAddress } = useAccount();
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState('');
 
@@ -46,6 +46,22 @@ export default function CheckoutPage() {
       router.replace('/login?next=/checkout');
       setIsSubmitting(false);
       return;
+    }
+
+    if (formData.saveAddress) {
+      const saved = await saveAddress({
+        label: 'Home',
+        line1: formData.deliveryAddress.line1,
+        line2: formData.deliveryAddress.line2,
+        city: formData.deliveryAddress.city,
+        state: formData.deliveryAddress.state,
+        pincode: formData.deliveryAddress.pincode,
+      });
+      if (saved) {
+        setError(saved);
+        setIsSubmitting(false);
+        return;
+      }
     }
 
     const response = await fetch(`${apiBase()}/api/orders`, {
@@ -203,6 +219,7 @@ export default function CheckoutPage() {
             onSubmit={handleFormSubmit}
             isLoading={isSubmitting}
             account={{ name: customer.name, email: customer.email, phone: customer.phone }}
+            savedAddresses={customer.addresses}
           />
         </div>
 

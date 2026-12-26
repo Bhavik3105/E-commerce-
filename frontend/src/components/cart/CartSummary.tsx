@@ -4,6 +4,7 @@ import React from 'react';
 import Link from 'next/link';
 import { useAccount } from '@/lib/account-context';
 import { useCart } from '@/lib/cart-context';
+import { FREE_SHIPPING_THRESHOLD, shippingFor } from '@/lib/shipping';
 import { formatPrice } from '@/lib/utils';
 
 interface CartSummaryProps {
@@ -15,10 +16,8 @@ export function CartSummary({ showCheckoutButton = true }: CartSummaryProps) {
   const { customer, ready } = useAccount();
   const signedOut = ready && !customer;
 
-  // Free shipping threshold: ₹999 (99900 paise)
-  const freeShippingThreshold = 99900;
-  const isFreeShipping = totalPrice >= freeShippingThreshold || totalPrice === 0;
-  const shippingCharge = isFreeShipping ? 0 : 200; // ₹2
+  const shippingCharge = shippingFor(totalPrice);
+  const isFreeShipping = shippingCharge === 0;
   const finalTotal = totalPrice + shippingCharge;
 
   return (
@@ -44,9 +43,9 @@ export function CartSummary({ showCheckoutButton = true }: CartSummaryProps) {
           </span>
         </div>
 
-        {totalPrice < freeShippingThreshold && totalPrice > 0 && (
+        {totalPrice > 0 && totalPrice < FREE_SHIPPING_THRESHOLD && (
           <p className="text-xs text-amber-700 bg-amber-50 p-2.5 rounded-lg border border-amber-200">
-            Add {formatPrice(freeShippingThreshold - totalPrice)} more to qualify for <strong>FREE Delivery</strong>!
+            Add {formatPrice(FREE_SHIPPING_THRESHOLD - totalPrice)} more to qualify for <strong>FREE Delivery</strong>!
           </p>
         )}
       </div>

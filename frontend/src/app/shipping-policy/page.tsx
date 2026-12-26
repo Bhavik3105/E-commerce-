@@ -1,5 +1,7 @@
 import React from 'react';
 import { Breadcrumb } from '@/components/ui/Breadcrumb';
+import { FREE_SHIPPING_THRESHOLD, SHIPPING_CHARGE } from '@/lib/shipping';
+import { formatPrice } from '@/lib/utils';
 
 export const metadata = {
   title: 'Shipping Policy | Jummip Garments',
@@ -41,8 +43,8 @@ export default function ShippingPolicyPage() {
         <section className="space-y-2">
           <h2 className="text-base font-bold text-neutral-900">3. Shipping Charges</h2>
           <ul className="list-disc pl-5 space-y-1">
-            <li><strong>Orders above ₹999:</strong> FREE Delivery across India</li>
-            <li><strong>Orders under ₹999:</strong> Flat ₹2 delivery charge</li>
+            <li><strong>Orders of {formatPrice(FREE_SHIPPING_THRESHOLD)} or more:</strong> FREE Delivery across India</li>
+            <li><strong>Orders under {formatPrice(FREE_SHIPPING_THRESHOLD)}:</strong> Flat {formatPrice(SHIPPING_CHARGE)} delivery charge</li>
           </ul>
         </section>
 

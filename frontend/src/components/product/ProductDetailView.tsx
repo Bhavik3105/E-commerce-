@@ -5,6 +5,7 @@ import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { Product } from '@/types';
 import { useCart } from '@/lib/cart-context';
 import { formatPrice, getDiscountPercent } from '@/lib/utils';
+import { FREE_SHIPPING_THRESHOLD } from '@/lib/shipping';
 import { ProductImageGallery } from './ProductImageGallery';
 import { SizeSelector } from './SizeSelector';
 import { ColourSelector } from './ColourSelector';
@@ -150,7 +151,7 @@ export function ProductDetailView({ product }: ProductDetailViewProps) {
               </>
             )}
           </div>
-          <p className="text-xs text-neutral-400 mt-1">Inclusive of all taxes. Free shipping on orders &gt; ₹999</p>
+          <p className="text-xs text-neutral-400 mt-1">Inclusive of all taxes. Free shipping on orders of {formatPrice(FREE_SHIPPING_THRESHOLD)} or more</p>
         </div>
 
         <div className="border-t border-b border-neutral-200 py-6 space-y-6">

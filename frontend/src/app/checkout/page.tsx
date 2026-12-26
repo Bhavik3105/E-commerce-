@@ -10,6 +10,7 @@ import { EmptyState } from '@/components/ui/EmptyState';
 import { Breadcrumb } from '@/components/ui/Breadcrumb';
 import { LoadingSpinner } from '@/components/ui/LoadingSpinner';
 import { formatPrice } from '@/lib/utils';
+import { shippingFor } from '@/lib/shipping';
 import { apiBase } from '@/lib/api';
 import { loadRazorpay, type RazorpaySuccess } from '@/lib/razorpay';
 
@@ -33,9 +34,8 @@ export default function CheckoutPage() {
     if (!customer) router.replace('/login?next=/checkout');
   }, [accountReady, customer, router]);
 
-  const freeShippingThreshold = 99900;
-  const isFreeShipping = totalPrice >= freeShippingThreshold;
-  const shippingCharge = isFreeShipping ? 0 : 200;
+  const shippingCharge = shippingFor(totalPrice);
+  const isFreeShipping = shippingCharge === 0;
   const grandTotal = totalPrice + shippingCharge;
 
   const handleFormSubmit = async (formData: CheckoutFormData) => {

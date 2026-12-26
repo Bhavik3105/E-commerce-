@@ -8,6 +8,8 @@ import { CategoryCard } from '@/components/category/CategoryCard';
 import { HeroSlider } from '@/components/home/HeroSlider';
 import { Testimonials } from '@/components/home/Testimonials';
 import { InstagramReels } from '@/components/home/InstagramReels';
+import { FREE_SHIPPING_THRESHOLD } from '@/lib/shipping';
+import { formatPrice } from '@/lib/utils';
 
 export const revalidate = 30;
 
@@ -40,7 +42,7 @@ export default async function HomePage() {
             </div>
             <div>
               <h4 className="text-xs sm:text-sm font-semibold text-neutral-900">Free Delivery</h4>
-              <p className="text-[11px] sm:text-xs leading-tight text-neutral-500">Orders above ₹999</p>
+              <p className="text-[11px] sm:text-xs leading-tight text-neutral-500">Orders of {formatPrice(FREE_SHIPPING_THRESHOLD)} or more</p>
             </div>
           </div>
 

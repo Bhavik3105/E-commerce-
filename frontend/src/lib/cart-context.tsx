@@ -9,7 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import type { CartItem } from "@/types";
-import { cartItemKey } from "@/lib/utils";
+import { cartItemKey, cartQuantityLimit } from "@/lib/utils";
 
 // ─── State ───────────────────────────────────────────────────────
 
@@ -26,7 +26,14 @@ function computeTotals(items: CartItem[]): Pick<CartState, "totalItems" | "total
   };
 }
 
-function buildState(items: CartItem[]): CartState {
+function buildState(lines: CartItem[]): CartState {
+  // Apply the same limits to new, merged, edited and previously saved items.
+  const items = lines.flatMap((item) => {
+    if (!Number.isSafeInteger(item?.quantity) || item.quantity <= 0) return [];
+    const limit = cartQuantityLimit(item.maxStock);
+    if (!limit) return [];
+    return item.quantity > limit ? [{ ...item, quantity: limit }] : [item];
+  });
   return { items, ...computeTotals(items) };
 }
 
@@ -47,25 +54,24 @@ function cartReducer(state: CartState, action: CartAction): CartState {
   switch (action.type) {
     case "ADD_ITEM": {
       const newItem = action.payload;
+      if (!Number.isSafeInteger(newItem.quantity) || newItem.quantity <= 0 || !cartQuantityLimit(newItem.maxStock)) {
+        return state;
+      }
       const key = cartItemKey(newItem.productId, newItem.size, newItem.colour);
 
       const existingIndex = state.items.findIndex(
         (item) => cartItemKey(item.productId, item.size, item.colour) === key
       );
 
-      let updatedItems: CartItem[];
+      if (existingIndex < 0) return buildState([...state.items, newItem]);
 
-      if (existingIndex >= 0) {
-        // Duplicate: merge quantity (clamped to maxStock)
-        updatedItems = state.items.map((item, index) => {
-          if (index !== existingIndex) return item;
-          const newQty = Math.min(item.quantity + newItem.quantity, item.maxStock);
-          return { ...item, quantity: newQty };
-        });
-      } else {
-        updatedItems = [...state.items, newItem];
-      }
-
+      const updatedItems = [...state.items];
+      const existing = updatedItems[existingIndex];
+      updatedItems[existingIndex] = {
+        ...existing,
+        maxStock: newItem.maxStock,
+        quantity: existing.quantity + newItem.quantity,
+      };
       return buildState(updatedItems);
     }
 
@@ -82,17 +88,10 @@ function cartReducer(state: CartState, action: CartAction): CartState {
       const { productId, size, colour, quantity } = action.payload;
       const key = cartItemKey(productId, size, colour);
 
-      if (quantity <= 0) {
-        const updatedItems = state.items.filter(
-          (item) => cartItemKey(item.productId, item.size, item.colour) !== key
-        );
-        return buildState(updatedItems);
-      }
-
+      if (!Number.isSafeInteger(quantity)) return state;
       const updatedItems = state.items.map((item) => {
         if (cartItemKey(item.productId, item.size, item.colour) !== key) return item;
-        const clampedQty = Math.min(quantity, item.maxStock);
-        return { ...item, quantity: clampedQty };
+        return { ...item, quantity };
       });
 
       return buildState(updatedItems);

@@ -4,7 +4,7 @@ import React, { useEffect, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { Product } from '@/types';
 import { useCart } from '@/lib/cart-context';
-import { formatPrice, getDiscountPercent } from '@/lib/utils';
+import { cartQuantityLimit, formatPrice, getDiscountPercent } from '@/lib/utils';
 import { FREE_SHIPPING_THRESHOLD } from '@/lib/shipping';
 import { ProductImageGallery } from './ProductImageGallery';
 import { SizeSelector } from './SizeSelector';
@@ -24,7 +24,7 @@ function sameOption(value: string | null, options: string[]): string | null {
 }
 
 export function ProductDetailView({ product }: ProductDetailViewProps) {
-  const { addItem } = useCart();
+  const { addItem, items, ready } = useCart();
   const searchParams = useSearchParams();
   // Seed from shared links, then let the selectors and cart use the same local state.
   const [selection, setSelection] = useState(() => ({
@@ -60,7 +60,7 @@ export function ProductDetailView({ product }: ProductDetailViewProps) {
     if (url.href !== window.location.href) window.history.replaceState(null, '', url.href);
   }, [selectedColour, selectedSize]);
 
-  const [quantity, setQuantity] = useState<number>(1);
+  const [requestedQuantity, setRequestedQuantity] = useState(1);
 
   // Find selected variant
   const currentVariant =
@@ -68,8 +68,19 @@ export function ProductDetailView({ product }: ProductDetailViewProps) {
       ? findVariant(product, selectedSize, selectedColour)
       : undefined;
 
-  const currentStock = currentVariant ? currentVariant.stock : 0;
-  const isOutOfStock = !currentVariant || currentStock <= 0;
+  const currentStock = currentVariant?.stock ?? 0;
+  const limit = cartQuantityLimit(currentStock);
+  const inCart = items.find((item) =>
+    item.productId === product.id && item.size === selectedSize && item.colour === selectedColour
+  )?.quantity ?? 0;
+  const remaining = Math.max(0, limit - inCart);
+  // The selector and Add to Cart must agree even on the first render after a switch.
+  const quantity = Math.min(requestedQuantity, remaining);
+
+  useEffect(() => {
+    // Don't restore an earlier, larger quantity when switching back.
+    setRequestedQuantity((previous) => Math.min(previous, Math.max(1, remaining)));
+  }, [remaining]);
 
   // Disabled sizes (where stock is 0 for the selected colour)
   const disabledSizes = availableSizesForColour.filter((s) => {
@@ -84,7 +95,7 @@ export function ProductDetailView({ product }: ProductDetailViewProps) {
     : 0;
 
   const handleAddToCart = () => {
-    if (!currentVariant || !selectedSize || !selectedColour || isOutOfStock) return;
+    if (!ready || !currentVariant || !selectedSize || !selectedColour || quantity < 1) return;
 
     addItem({
       productId: product.id,
@@ -164,15 +175,19 @@ export function ProductDetailView({ product }: ProductDetailViewProps) {
           <div className="flex flex-wrap items-center gap-6">
             <QuantitySelector
               quantity={quantity}
-              maxQuantity={Math.max(1, currentStock)}
-              onChange={setQuantity}
+              maxQuantity={remaining}
+              onChange={setRequestedQuantity}
             />
 
-            <div className="pt-5">
-              {isOutOfStock ? (
+            <div className="pt-5" aria-live="polite">
+              {limit === 0 ? (
                 <span className="inline-flex items-center gap-1.5 text-xs font-medium text-red-600 bg-red-50 px-3 py-1.5 rounded-full border border-red-200">
                   <span className="w-1.5 h-1.5 rounded-full bg-red-600" />
                   Out of Stock
+                </span>
+              ) : inCart > 0 ? (
+                <span className="text-sm text-neutral-600">
+                  {inCart} in cart · {remaining > 0 ? `Add up to ${remaining} more` : 'Limit reached'}
                 </span>
               ) : currentStock < 5 ? (
                 <span className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-700 bg-amber-50 px-3 py-1.5 rounded-full border border-amber-200">
@@ -182,7 +197,7 @@ export function ProductDetailView({ product }: ProductDetailViewProps) {
               ) : (
                 <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700 bg-emerald-50 px-3 py-1.5 rounded-full border border-emerald-200">
                   <span className="w-1.5 h-1.5 rounded-full bg-emerald-600" />
-                  In Stock ({currentStock} available)
+                  {currentStock > limit ? `In Stock (max ${limit} per order)` : `In Stock (${currentStock} available)`}
                 </span>
               )}
             </div>
@@ -191,7 +206,9 @@ export function ProductDetailView({ product }: ProductDetailViewProps) {
           {/* Add to Cart Button */}
           <div>
             <AddToCartButton
-              disabled={isOutOfStock || !selectedSize || !selectedColour}
+              key={`${selectedColour}-${selectedSize}`}
+              disabled={!ready || quantity === 0}
+              disabledLabel={!ready ? 'Add to Cart' : limit === 0 ? 'Out of Stock' : 'Cart limit reached'}
               onClick={handleAddToCart}
             />
           </div>

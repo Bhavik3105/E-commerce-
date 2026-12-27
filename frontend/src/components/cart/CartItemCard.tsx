@@ -5,7 +5,7 @@ import Image from 'next/image';
 import Link from 'next/link';
 import { CartItem } from '@/types';
 import { useCart } from '@/lib/cart-context';
-import { formatPrice } from '@/lib/utils';
+import { cartQuantityLimit, formatPrice } from '@/lib/utils';
 import { QuantitySelector } from '@/components/product/QuantitySelector';
 
 interface CartItemCardProps {
@@ -83,7 +83,7 @@ export function CartItemCard({ item }: CartItemCardProps) {
         <div className="flex justify-between items-end mt-3 pt-2 border-t border-neutral-100">
           <QuantitySelector
             quantity={item.quantity}
-            maxQuantity={item.maxStock}
+            maxQuantity={cartQuantityLimit(item.maxStock)}
             onChange={handleQuantityChange}
           />
           <div className="text-right">

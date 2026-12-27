@@ -27,6 +27,11 @@ export function cartItemKey(productId: string, size: string, colour: string): st
   return `${productId}__${size}__${colour}`;
 }
 
+/** Checkout accepts at most 20 units per order line (backend orderItemSchema). */
+export function cartQuantityLimit(stock: number): number {
+  return Number.isSafeInteger(stock) && stock > 0 ? Math.min(stock, 20) : 0;
+}
+
 /**
  * Clamp a number between min and max.
  */

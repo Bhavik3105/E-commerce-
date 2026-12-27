@@ -7,12 +7,14 @@ interface AddToCartButtonProps {
   disabled?: boolean;
   onClick: () => void;
   label?: string;
+  disabledLabel?: string;
 }
 
 export function AddToCartButton({
   disabled = false,
   onClick,
   label = 'Add to Cart',
+  disabledLabel = 'Select options',
 }: AddToCartButtonProps) {
   const [added, setAdded] = useState(false);
 
@@ -37,7 +39,7 @@ export function AddToCartButton({
             : 'bg-amber-700 text-white hover:bg-amber-800 active:scale-[0.98]'
       )}
     >
-      {disabled ? 'Select options' : added ? '✓ Added!' : label}
+      {disabled ? disabledLabel : added ? '✓ Added!' : label}
     </button>
   );
 }

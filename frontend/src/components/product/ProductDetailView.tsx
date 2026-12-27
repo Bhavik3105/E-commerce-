@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { usePathname, useRouter, useSearchParams } from 'next/navigation';
+import { useSearchParams } from 'next/navigation';
 import { Product } from '@/types';
 import { useCart } from '@/lib/cart-context';
 import { formatPrice, getDiscountPercent } from '@/lib/utils';
@@ -25,9 +25,12 @@ function sameOption(value: string | null, options: string[]): string | null {
 
 export function ProductDetailView({ product }: ProductDetailViewProps) {
   const { addItem } = useCart();
-  const router = useRouter();
-  const pathname = usePathname();
   const searchParams = useSearchParams();
+  // Seed from shared links, then let the selectors and cart use the same local state.
+  const [selection, setSelection] = useState(() => ({
+    colour: searchParams.get('colour') ?? searchParams.get('color'),
+    size: searchParams.get('size'),
+  }));
 
   // Extract unique colours and sizes
   const uniqueColours = getProductColours(product).map((v) => ({
@@ -35,48 +38,27 @@ export function ProductDetailView({ product }: ProductDetailViewProps) {
     colourHex: v.colourHex,
   }));
   const colourNames = uniqueColours.map((item) => item.colour);
-  const selectedColour =
-    sameOption(searchParams.get('colour') ?? searchParams.get('color'), colourNames) ??
-    colourNames[0] ??
-    null;
+  const selectedColour = sameOption(selection.colour, colourNames) ?? colourNames[0] ?? null;
 
   // Available sizes for selected colour
   const availableSizesForColour = getProductSizes(
     product,
     selectedColour || undefined
   ).map((v) => v.size);
-  const selectedSize =
-    sameOption(searchParams.get('size'), availableSizesForColour) ??
-    availableSizesForColour[0] ??
-    null;
+  const selectedSize = sameOption(selection.size, availableSizesForColour) ?? availableSizesForColour[0] ?? null;
 
   useEffect(() => {
-    const current = new URLSearchParams(searchParams.toString());
-    const next = new URLSearchParams(current);
-    next.delete('color');
-    if (selectedColour) next.set('colour', selectedColour);
-    else next.delete('colour');
-    if (selectedSize) next.set('size', selectedSize);
-    else next.delete('size');
-    next.sort();
-    const sortedCurrent = new URLSearchParams(current);
-    sortedCurrent.sort();
-    if (next.toString() === sortedCurrent.toString()) return;
-    const query = next.toString();
-    router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false });
-  }, [pathname, router, searchParams, selectedColour, selectedSize]);
-
-  function selectVariant(colour: string, size: string | null) {
-    const sizes = getProductSizes(product, colour).map((variant) => variant.size);
-    const nextSize = size && sizes.includes(size) ? size : sizes[0] ?? null;
-    const params = new URLSearchParams(searchParams.toString());
+    // Keep the link shareable without a server navigation on every tap.
+    const url = new URL(window.location.href);
+    const params = url.searchParams;
     params.delete('color');
-    params.set('colour', colour);
-    if (nextSize) params.set('size', nextSize);
+    if (selectedColour) params.set('colour', selectedColour);
+    else params.delete('colour');
+    if (selectedSize) params.set('size', selectedSize);
     else params.delete('size');
     params.sort();
-    router.replace(`${pathname}?${params.toString()}`, { scroll: false });
-  }
+    if (url.href !== window.location.href) window.history.replaceState(null, '', url.href);
+  }, [selectedColour, selectedSize]);
 
   const [quantity, setQuantity] = useState<number>(1);
 
@@ -161,7 +143,7 @@ export function ProductDetailView({ product }: ProductDetailViewProps) {
               <ColourSelector
                 colours={uniqueColours}
                 selectedColour={selectedColour}
-                onSelect={(col) => selectVariant(col, selectedSize)}
+                onSelect={(colour) => setSelection({ colour, size: selectedSize })}
               />
             </div>
           )}
@@ -172,9 +154,7 @@ export function ProductDetailView({ product }: ProductDetailViewProps) {
               <SizeSelector
                 sizes={availableSizesForColour}
                 selectedSize={selectedSize}
-                onSelect={(sz) => {
-                  if (selectedColour) selectVariant(selectedColour, sz);
-                }}
+                onSelect={(size) => setSelection({ colour: selectedColour, size })}
                 disabledSizes={disabledSizes}
               />
             </div>

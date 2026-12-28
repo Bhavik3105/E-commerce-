@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState } from 'react';
 import Image from 'next/image';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useAccount } from '@/lib/account-context';
 import { useCart } from '@/lib/cart-context';
@@ -12,7 +13,7 @@ import { LoadingSpinner } from '@/components/ui/LoadingSpinner';
 import { formatPrice } from '@/lib/utils';
 import { shippingFor } from '@/lib/shipping';
 import { apiBase } from '@/lib/api';
-import { loadRazorpay, type RazorpaySuccess } from '@/lib/razorpay';
+import { lastCheckout, loadRazorpay, rememberCheckout, type RazorpaySuccess } from '@/lib/razorpay';
 
 type PaymentSession = {
   keyId: string;
@@ -28,10 +29,12 @@ export default function CheckoutPage() {
   const { customer, ready: accountReady, token, saveAddress } = useAccount();
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState('');
+  const [previousOrder, setPreviousOrder] = useState<string | null>(null);
 
   useEffect(() => {
     if (!accountReady) return;
     if (!customer) router.replace('/login?next=/checkout');
+    else setPreviousOrder(lastCheckout(customer.id));
   }, [accountReady, customer, router]);
 
   const shippingCharge = shippingFor(totalPrice);
@@ -39,10 +42,19 @@ export default function CheckoutPage() {
   const grandTotal = totalPrice + shippingCharge;
 
   const handleFormSubmit = async (formData: CheckoutFormData) => {
+    if (isSubmitting) return;
     setIsSubmitting(true);
     setError('');
+    try {
+      await startPayment(formData);
+    } catch {
+      setError('Could not start checkout. Check your connection and try again.');
+      setIsSubmitting(false);
+    }
+  };
 
-    if (!token) {
+  async function startPayment(formData: CheckoutFormData) {
+    if (!token || !customer) {
       router.replace('/login?next=/checkout');
       setIsSubmitting(false);
       return;
@@ -64,8 +76,16 @@ export default function CheckoutPage() {
       }
     }
 
+    // Do not reserve stock when the payment script cannot load.
+    if (!await loadRazorpay() || !window.Razorpay) {
+      setError('Razorpay could not be opened. Please try again.');
+      setIsSubmitting(false);
+      return;
+    }
+
     const response = await fetch(`${apiBase()}/api/orders`, {
       method: 'POST',
+      signal: AbortSignal.timeout(20000),
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${token}`,
@@ -98,22 +118,16 @@ export default function CheckoutPage() {
       return;
     }
 
-    const readyToPay = await loadRazorpay();
-    if (!readyToPay || !window.Razorpay) {
-      await fetch(`${apiBase()}/api/orders/${body.data.orderNumber}/cancel`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ checkoutToken: body.payment.checkoutToken }),
-      });
-      setError('Razorpay could not be opened. Nothing was charged.');
-      setIsSubmitting(false);
-      return;
-    }
-
     const payment = body.payment;
     const orderNumber = body.data.orderNumber;
+    rememberCheckout(customer.id, orderNumber);
     let finished = false;
-    const checkout = new window.Razorpay({
+    const finish = (result?: RazorpaySuccess) => {
+      if (finished) return;
+      finished = true;
+      void finishPayment(customer.id, orderNumber, payment.checkoutToken, result);
+    };
+    const options = {
       key: payment.keyId,
       amount: payment.amount,
       currency: payment.currency,
@@ -126,49 +140,45 @@ export default function CheckoutPage() {
         contact: formData.customer.phone,
       },
       theme: { color: '#0d8428' },
-      handler: (result: RazorpaySuccess) => {
-        finished = true;
-        void confirmPayment(orderNumber, payment.checkoutToken, result);
-      },
-      modal: {
-        ondismiss: () => {
-          if (finished) return;
-          void cancelPayment(orderNumber, payment.checkoutToken);
-        },
-      },
-    });
-    checkout.open();
-  };
-
-  async function confirmPayment(orderNumber: string, checkoutToken: string, result: RazorpaySuccess) {
-    const response = await fetch(`${apiBase()}/api/orders/${orderNumber}/payment`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        checkoutToken,
-        razorpayOrderId: result.razorpay_order_id,
-        razorpayPaymentId: result.razorpay_payment_id,
-        razorpaySignature: result.razorpay_signature,
-      }),
-    });
-    const body = (await response.json().catch(() => ({}))) as { message?: string };
-    if (!response.ok) {
-      setError(body.message || `Payment was received for ${orderNumber}, but it could not be confirmed. Contact the store with this order number.`);
-      setIsSubmitting(false);
-      return;
+      handler: finish,
+      modal: { ondismiss: () => finish() },
+    };
+    try {
+      new window.Razorpay(options).open();
+    } catch {
+      finish();
     }
-    clearCart();
-    router.push(`/order/${orderNumber}/status`);
   }
 
-  async function cancelPayment(orderNumber: string, checkoutToken: string) {
-    await fetch(`${apiBase()}/api/orders/${orderNumber}/cancel`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ checkoutToken }),
-    });
-    setError('Payment was not completed. Your cart is still here, and nothing was charged.');
-    setIsSubmitting(false);
+  async function finishPayment(customerId: string, orderNumber: string, checkoutToken: string, result?: RazorpaySuccess) {
+    try {
+      const response = await fetch(`${apiBase()}/api/orders/${orderNumber}/${result ? 'payment' : 'cancel'}`, {
+        method: 'POST',
+        signal: AbortSignal.timeout(10000),
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          checkoutToken,
+          razorpayOrderId: result?.razorpay_order_id,
+          razorpayPaymentId: result?.razorpay_payment_id,
+          razorpaySignature: result?.razorpay_signature,
+        }),
+      });
+      const body = await response.json();
+      if (response.ok && body.data?.paymentStatus === 'paid' && body.data.orderStatus !== 'cancelled') {
+        clearCart();
+        rememberCheckout(customerId, null);
+      } else if (!result && response.ok && body.data?.paymentStatus === 'failed') {
+        rememberCheckout(customerId, null);
+        setPreviousOrder(null);
+        setError(`Checkout closed for ${orderNumber}. Your cart is saved. If you were debited, contact us before paying again.`);
+        setIsSubmitting(false);
+        return;
+      }
+    } catch {
+      // A dropped connection is not proof of a failed payment. Recheck on the status page.
+    }
+    setPreviousOrder(orderNumber);
+    router.replace(`/order/${orderNumber}/status`);
   }
 
   if (!ready || !accountReady || !customer) {
@@ -212,6 +222,15 @@ export default function CheckoutPage() {
         </p>
       </div>
 
+      {previousOrder && (
+        <p role="status" className="rounded-xl bg-amber-50 p-4 text-sm text-amber-900">
+          Before paying again,{' '}
+          <Link className="font-semibold underline" href={`/order/${encodeURIComponent(previousOrder)}/status`}>
+            check payment status for {previousOrder}
+          </Link>.
+        </p>
+      )}
+      {error && <p role="alert" className="text-sm font-medium text-red-600">{error}</p>}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
         {/* Checkout Form */}
         <div className="lg:col-span-7">
@@ -291,7 +310,6 @@ export default function CheckoutPage() {
               <p className="font-medium text-neutral-700 mb-0.5">Pay with Razorpay</p>
               Cards, UPI, and netbanking open in Razorpay. Jummip does not store card numbers.
             </div>
-            {error && <p className="text-sm font-medium text-red-600">{error}</p>}
           </div>
         </div>
       </div>

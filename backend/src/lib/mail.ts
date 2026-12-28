@@ -156,6 +156,17 @@ export async function sendOrderPlacedEmail(order: MailOrder): Promise<void> {
   });
 }
 
+export async function sendLateCaptureAlert(orderNumber: string): Promise<void> {
+  if (!config.adminEmail) return;
+  const text = `Payment arrived after cancellation for ${orderNumber}. Do not dispatch. Check the payment in Razorpay and review the refund.`;
+  await sendMail({
+    to: config.adminEmail,
+    subject: `Refund review needed: ${orderNumber}`,
+    text,
+    html: `<p>${escapeHtml(text)}</p>`,
+  });
+}
+
 export async function sendAdminOrderEmail(order: MailOrder): Promise<void> {
   if (!config.adminEmail || !order.customer || !order.deliveryAddress) return;
   const customer = order.customer;

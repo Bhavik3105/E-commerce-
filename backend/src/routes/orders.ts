@@ -8,7 +8,7 @@ import { Product, unitPrice, type ProductDoc } from '../models/Product';
 import { requireDb } from '../middleware/error';
 import { shippingFor } from '../lib/shipping';
 import { RazorpayError, createRazorpayOrder, paymentSignatureMatches, razorpayConfigured } from '../lib/razorpay';
-import { mailConfigured, sendAdminOrderEmail, sendOrderPlacedEmail } from '../lib/mail';
+import { reconcilePayment } from '../lib/payments';
 import { requireCustomer } from '../lib/customer-auth';
 
 const orderItemSchema = z.object({
@@ -49,18 +49,28 @@ function tokensMatch(stored: string, given: string): boolean {
   return crypto.timingSafeEqual(left, right);
 }
 
-async function releaseStock(order: OrderDoc): Promise<void> {
-  if (order.stockReleased) return;
-  for (const item of order.items) {
-    await Product.updateOne(
-      {
-        _id: item.productId,
-        variants: { $elemMatch: { size: item.size, colour: item.colour } },
-      },
-      { $inc: { 'variants.$.stock': item.quantity } }
+async function cancelPendingOrder(order: OrderDoc) {
+  // Claim the pending order before returning stock. A concurrent capture must not be overwritten.
+  return mongoose.connection.transaction(async (session) => {
+    const cancelled = await Order.findOneAndUpdate(
+      { _id: order._id, paymentStatus: 'pending', orderStatus: 'pending', stockReleased: false },
+      { $set: { paymentStatus: 'failed', orderStatus: 'cancelled', stockReleased: true } },
+      { session, returnDocument: 'after' }
     );
-  }
-  order.stockReleased = true;
+    if (!cancelled) return Order.findById(order._id).session(session).orFail();
+    for (const item of cancelled.items) {
+      const result = await Product.updateOne(
+        {
+          _id: item.productId,
+          variants: { $elemMatch: { size: item.size, colour: item.colour } },
+        },
+        { $inc: { 'variants.$.stock': item.quantity } },
+        { session }
+      );
+      if (result.modifiedCount !== 1) throw new Error('Could not restore reserved stock');
+    }
+    return cancelled;
+  });
 }
 
 function orderNumber(): string {
@@ -85,6 +95,16 @@ orderRouter.get('/:orderNumber', requireDb, requireCustomer, async (req, res, ne
   }
 });
 
+orderRouter.post('/:orderNumber/reconcile', requireDb, requireCustomer, async (req, res) => {
+  const order = await Order.findOne({ orderNumber: req.params.orderNumber, customerId: req.customerAccount!.id });
+  if (!order) {
+    res.status(404).json({ message: 'Order not found' });
+    return;
+  }
+  const result = await reconcilePayment(order);
+  res.json({ data: toPublicOrder(result.order) });
+});
+
 orderRouter.post('/:orderNumber/payment', requireDb, async (req, res, next) => {
   try {
     const parsed = paymentSchema.safeParse(req.body);
@@ -97,39 +117,16 @@ orderRouter.post('/:orderNumber/payment', requireDb, async (req, res, next) => {
       res.status(404).json({ message: 'Order not found' });
       return;
     }
-    if (order.paymentStatus === 'paid') {
-      res.json({ data: toPublicOrder(order) });
-      return;
-    }
-    if (order.orderStatus === 'cancelled' || order.stockReleased) {
-      res.status(409).json({ message: 'This order is no longer waiting for payment.' });
-      return;
-    }
     if (
       order.razorpayOrderId !== parsed.data.razorpayOrderId ||
-      !paymentSignatureMatches(parsed.data.razorpayOrderId, parsed.data.razorpayPaymentId, parsed.data.razorpaySignature)
+      !paymentSignatureMatches(order.razorpayOrderId, parsed.data.razorpayPaymentId, parsed.data.razorpaySignature)
     ) {
       res.status(400).json({ message: 'The payment could not be verified.' });
       return;
     }
-    order.paymentStatus = 'paid';
-    order.orderStatus = 'confirmed';
-    order.razorpayPaymentId = parsed.data.razorpayPaymentId;
-    await order.save();
-    if (mailConfigured()) {
-      const mailed = toPublicOrder(order);
-      try {
-        await sendOrderPlacedEmail(mailed);
-      } catch (err) {
-        console.error('Order confirmation email failed');
-      }
-      try {
-        await sendAdminOrderEmail(mailed);
-      } catch (err) {
-        console.error('Admin order email failed');
-      }
-    }
-    res.json({ data: toPublicOrder(order) });
+    // A valid Checkout signature alone does not mean the payment was captured.
+    const result = await reconcilePayment(order, parsed.data.razorpayPaymentId);
+    res.status(result.order.paymentStatus === 'pending' ? 202 : 200).json({ data: toPublicOrder(result.order) });
   } catch (err) {
     next(err);
   }
@@ -143,17 +140,9 @@ orderRouter.post('/:orderNumber/cancel', requireDb, async (req, res, next) => {
       res.status(404).json({ message: 'Order not found' });
       return;
     }
-    if (order.paymentStatus === 'paid') {
-      res.json({ data: toPublicOrder(order) });
-      return;
-    }
-    if (!order.stockReleased) {
-      await releaseStock(order);
-    }
-    order.paymentStatus = 'failed';
-    order.orderStatus = 'cancelled';
-    await order.save();
-    res.json({ data: toPublicOrder(order) });
+    const result = await reconcilePayment(order);
+    const current = result.canCancel ? await cancelPendingOrder(order) : result.order;
+    res.status(current.paymentStatus === 'pending' ? 202 : 200).json({ data: toPublicOrder(current) });
   } catch (err) {
     next(err);
   }
@@ -300,10 +289,7 @@ orderRouter.post('/', requireDb, requireCustomer, async (req, res, next) => {
       try {
         razorpayOrder = await createRazorpayOrder(saved.total, saved.orderNumber);
       } catch (err) {
-        await releaseStock(saved);
-        saved.paymentStatus = 'failed';
-        saved.orderStatus = 'cancelled';
-        await saved.save();
+        await cancelPendingOrder(saved);
         res.status(err instanceof RazorpayError ? err.status : 500).json({
           message: err instanceof Error ? err.message : 'Payment could not be started. Nothing was charged.',
         });

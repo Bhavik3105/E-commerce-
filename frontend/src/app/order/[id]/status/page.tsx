@@ -5,6 +5,8 @@ import Link from 'next/link';
 import Image from 'next/image';
 import { useParams, useRouter } from 'next/navigation';
 import { useAccount } from '@/lib/account-context';
+import { useCart } from '@/lib/cart-context';
+import { lastCheckout, rememberCheckout } from '@/lib/razorpay';
 import { formatPrice } from '@/lib/utils';
 import { LoadingSpinner } from '@/components/ui/LoadingSpinner';
 import { apiBase } from '@/lib/api';
@@ -48,11 +50,14 @@ interface StoredOrder {
 export default function OrderStatusPage() {
   const params = useParams();
   const router = useRouter();
-  const { ready, token } = useAccount();
+  const { ready, token, customer } = useAccount();
+  const { items, ready: cartReady, clearCart } = useCart();
   const orderId = params?.id as string;
   const [order, setOrder] = useState<StoredOrder | null>(null);
   const [loading, setLoading] = useState(true);
   const [missing, setMissing] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const [checking, setChecking] = useState(false);
 
   useEffect(() => {
     if (!orderId || !ready) return;
@@ -61,34 +66,64 @@ export default function OrderStatusPage() {
       return;
     }
     let active = true;
-    fetch(`${apiBase()}/api/orders/${orderId}`, {
-      cache: 'no-store',
-      headers: { Authorization: `Bearer ${token}` },
-    })
-      .then(async (response) => {
+    let timer: ReturnType<typeof setTimeout>;
+    const delays = [2500, 5000, 10000];
+    async function check(attempt: number) {
+      if (!active) return;
+      setChecking(true);
+      const reconcile = attempt > 0 || retry > 0;
+      try {
+        const response = await fetch(`${apiBase()}/api/orders/${encodeURIComponent(orderId)}${reconcile ? '/reconcile' : ''}`, {
+          method: reconcile ? 'POST' : 'GET',
+          cache: 'no-store',
+          headers: { Authorization: `Bearer ${token}` },
+          signal: AbortSignal.timeout(9000),
+        });
+        if (!active) return;
         if (response.status === 401) {
           router.replace(`/login?next=${encodeURIComponent(`/order/${orderId}/status`)}`);
-          return 'auth' as const;
+          return;
         }
-        if (!response.ok) return null;
-        const body = (await response.json()) as { data?: StoredOrder };
-        return body.data ?? null;
-      })
-      .then((data) => {
-        if (!active || data === 'auth') return;
-        setOrder(data);
-        setMissing(!data);
-        setLoading(false);
-      })
-      .catch(() => {
-        if (!active) return;
-        setMissing(true);
-        setLoading(false);
-      });
+        if (response.status === 404) {
+          setMissing(true);
+          return;
+        }
+        if (response.ok) {
+          const { data } = await response.json() as { data: StoredOrder };
+          if (!active) return;
+          setOrder(data);
+          if (data.paymentStatus !== 'pending') return;
+        }
+      } catch {
+        // Keep the last known order visible during a temporary outage.
+      } finally {
+        if (active) {
+          setLoading(false);
+          setChecking(false);
+        }
+      }
+      if (active && attempt < delays.length) {
+        timer = setTimeout(() => void check(attempt + 1), delays[attempt]);
+      }
+    }
+    void check(0);
     return () => {
       active = false;
+      clearTimeout(timer);
     };
-  }, [orderId, ready, token, router]);
+  }, [orderId, ready, token, router, retry]);
+
+  useEffect(() => {
+    if (!customer || !cartReady || !order || order.orderNumber !== orderId ||
+        order.paymentStatus === 'pending' || lastCheckout(customer.id) !== orderId) return;
+    rememberCheckout(customer.id, null);
+    // Never clear a new or changed cart when revisiting a recovered order.
+    if (order.paymentStatus === 'paid' && order.orderStatus !== 'cancelled' &&
+        items.length === order.items?.length && items.every((item) => order.items?.some((line) =>
+          line.productId === item.productId && line.colour === item.colour &&
+          line.size === item.size && line.quantity === item.quantity
+        ))) clearCart();
+  }, [cartReady, clearCart, customer, items, order, orderId]);
 
   if (loading) {
     return (
@@ -98,7 +133,7 @@ export default function OrderStatusPage() {
     );
   }
 
-  if (missing || !order) {
+  if (missing) {
     return (
       <div className="container py-16 max-w-xl text-center space-y-4">
         <h1 className="text-2xl font-bold text-neutral-900">Order not found</h1>
@@ -110,8 +145,25 @@ export default function OrderStatusPage() {
     );
   }
 
+  const recheck = (
+    <button type="button" disabled={checking} onClick={() => setRetry((value) => value + 1)}
+      className="rounded-lg bg-primary-600 px-5 py-2 text-sm font-semibold text-white disabled:opacity-60">
+      {checking ? 'Checking payment…' : 'Check payment status'}
+    </button>
+  );
+  if (!order) {
+    return (
+      <div className="container py-16 max-w-xl text-center space-y-4">
+        <h1 className="text-2xl font-bold">Unable to check order {orderId}</h1>
+        <p>Check your connection. Please do not pay again until you know the payment status.</p>
+        {recheck}
+      </div>
+    );
+  }
+
   const isPaid = order.paymentStatus === 'paid';
-  const isCancelled = isPaid && order.orderStatus === 'cancelled';
+  const isCancelled = order.orderStatus === 'cancelled';
+  const isRefunded = order.paymentStatus === 'refunded';
   const delivery =
     order.shipmentStatus === 'delivered'
       ? 'Delivered'
@@ -123,7 +175,9 @@ export default function OrderStatusPage() {
     <div className="container py-8 max-w-3xl space-y-8">
       {/* ─── Status Banner ─── */}
       <div className="bg-white rounded-2xl border border-neutral-200 p-8 shadow-sm text-center space-y-4">
-        {isCancelled ? (
+        {isRefunded ? (
+          <h1 className="text-2xl font-bold">Payment refunded</h1>
+        ) : isCancelled ? (
           <>
             <div className="w-16 h-16 rounded-full bg-red-100 text-red-700 mx-auto flex items-center justify-center">
               <svg className="w-8 h-8" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -137,7 +191,9 @@ export default function OrderStatusPage() {
             <p className="text-sm text-neutral-700 max-w-md mx-auto">
               <strong>Reason:</strong> {order.cancelReasonLabel || 'This order was cancelled.'}
             </p>
-            <p className="text-sm font-medium text-neutral-900 max-w-md mx-auto">{order.refundNote}</p>
+            <p className="text-sm font-medium text-neutral-900 max-w-md mx-auto">
+              {order.refundNote || 'If you were debited, contact the store with your order number before paying again.'}
+            </p>
           </>
         ) : isPaid ? (
           <>
@@ -166,14 +222,16 @@ export default function OrderStatusPage() {
               </svg>
             </div>
             <span className="inline-block px-3 py-1 rounded-full text-xs font-semibold uppercase tracking-wider bg-amber-50 text-amber-700 border border-amber-200">
-              Order Created — Awaiting Payment
+              Payment confirmation pending
             </span>
             <h1 className="text-2xl sm:text-3xl font-bold text-neutral-900">
               Order #{orderId}
             </h1>
             <p className="text-sm text-neutral-600 max-w-md mx-auto">
-              This order was not paid. Nothing was charged. You can place it again from your cart.
+              Please do not pay again. We’ll check with Razorpay automatically.
+              If you were debited and this stays pending, contact us with your order number.
             </p>
+            {recheck}
           </>
         )}
       </div>
@@ -189,7 +247,7 @@ export default function OrderStatusPage() {
             <span className="text-xs text-neutral-400">Status</span>
             <div>
               <span className="inline-block px-2.5 py-0.5 rounded-full text-xs font-medium bg-neutral-100 text-neutral-800">
-                {isCancelled ? 'Cancelled' : isPaid ? delivery : 'Pending Payment'}
+                {isRefunded ? 'Refunded' : isCancelled ? 'Cancelled' : isPaid ? delivery : 'Pending Payment'}
               </span>
             </div>
           </div>

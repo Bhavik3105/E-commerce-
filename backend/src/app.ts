@@ -8,12 +8,13 @@ import { healthRouter } from './routes/health';
 import { categoryRouter } from './routes/categories';
 import { productRouter } from './routes/products';
 import { orderRouter } from './routes/orders';
+import { razorpayWebhook } from './routes/razorpay-webhook';
 import { accountRouter } from './routes/account';
 import { adminRouter } from './routes/admin';
 import { testimonialRouter } from './routes/testimonials';
 import { reelRouter } from './routes/reels';
 import { specialOfferRouter } from './routes/special-offer';
-import { errorHandler, notFound } from './middleware/error';
+import { errorHandler, notFound, requireDb } from './middleware/error';
 
 export const app = express();
 
@@ -49,6 +50,8 @@ app.use(
     allowedHeaders: ['Content-Type', 'Authorization'],
   })
 );
+// Verify the exact bytes signed by Razorpay before the general JSON parser runs.
+app.post('/api/webhooks/razorpay', express.raw({ type: 'application/json', limit: '100kb', inflate: false }), requireDb, razorpayWebhook);
 app.use(express.json({ limit: '100kb' }));
 app.use('/uploads', express.static(uploadDir));
 

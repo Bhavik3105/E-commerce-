@@ -16,6 +16,7 @@ export const config = {
   adminPassword: process.env.ADMIN_PASSWORD?.trim() ?? '',
   razorpayKeyId: process.env.RAZORPAY_KEY_ID?.trim() ?? '',
   razorpayKeySecret: process.env.RAZORPAY_KEY_SECRET?.trim() ?? '',
+  razorpayWebhookSecret: process.env.RAZORPAY_WEBHOOK_SECRET?.trim() ?? '',
   smtpHost: process.env.SMTP_HOST?.trim() ?? '',
   smtpPort: numberFromEnv('SMTP_PORT', 587),
   smtpUser: process.env.SMTP_USER?.trim() ?? '',

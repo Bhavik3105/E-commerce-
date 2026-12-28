@@ -30,10 +30,34 @@ export function loadRazorpay(): Promise<boolean> {
   if (window.Razorpay) return Promise.resolve(true);
   return new Promise((resolve) => {
     const script = document.createElement('script');
+    const timeout = window.setTimeout(() => resolve(false), 12000);
     script.src = 'https://checkout.razorpay.com/v1/checkout.js';
     script.async = true;
-    script.onload = () => resolve(true);
-    script.onerror = () => resolve(false);
+    const finish = (loaded: boolean) => {
+      window.clearTimeout(timeout);
+      resolve(loaded);
+    };
+    script.onload = () => finish(true);
+    script.onerror = () => finish(false);
     document.body.appendChild(script);
   });
+}
+
+// Keep only a reference, never checkout credentials. Order access still requires sign-in.
+export function lastCheckout(customerId: string): string | null {
+  try {
+    return localStorage.getItem(`jummip-checkout-${customerId}`);
+  } catch {
+    return null;
+  }
+}
+
+export function rememberCheckout(customerId: string, orderNumber: string | null) {
+  try {
+    const key = `jummip-checkout-${customerId}`;
+    if (orderNumber) localStorage.setItem(key, orderNumber);
+    else localStorage.removeItem(key);
+  } catch {
+    // Payment and webhook confirmation still work when storage is unavailable.
+  }
 }

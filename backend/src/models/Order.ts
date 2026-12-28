@@ -56,8 +56,9 @@ const orderSchema = new Schema(
       enum: cancelReasonValues,
     },
     notes: { type: String },
-    razorpayOrderId: { type: String },
+    razorpayOrderId: { type: String, index: true, sparse: true },
     razorpayPaymentId: { type: String },
+    lateCapture: { type: Boolean, default: false },
     checkoutToken: { type: String },
     stockReleased: { type: Boolean, default: false },
   },
@@ -96,8 +97,10 @@ export function toPublicOrder(doc: OrderDoc) {
     orderStatus: doc.orderStatus,
     shipmentStatus: doc.shipmentStatus,
     cancelReason: doc.cancelReason ?? null,
-    cancelReasonLabel: cancelReasonLabel(doc.cancelReason),
-    refundNote: doc.orderStatus === 'cancelled' && doc.paymentStatus === 'paid' ? refundNote : null,
+    cancelReasonLabel: doc.lateCapture ? 'Payment arrived after cancellation.' : cancelReasonLabel(doc.cancelReason),
+    refundNote: doc.lateCapture
+      ? 'This payment needs a refund review. Please contact the store with your order number.'
+      : doc.orderStatus === 'cancelled' && doc.paymentStatus === 'paid' ? refundNote : null,
     createdAt: doc.createdAt.toISOString(),
     updatedAt: doc.updatedAt.toISOString(),
   };

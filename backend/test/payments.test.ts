@@ -1,0 +1,192 @@
+// Run with `node --import tsx --test test/payments.test.ts` and mongod on PATH.
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { createHmac } from 'node:crypto';
+import { once } from 'node:events';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { createServer, type AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import mongoose from 'mongoose';
+import nodemailer from 'nodemailer';
+import { app } from '../src/app';
+import { config } from '../src/config';
+import { signCustomerToken } from '../src/lib/customer-auth';
+import { Customer } from '../src/models/Customer';
+import { Order } from '../src/models/Order';
+import { Product } from '../src/models/Product';
+
+test('Razorpay payment recovery', async (t) => {
+  // Never use the configured Atlas database, API keys, or SMTP transport.
+  Object.assign(config, {
+    mongoUri: '', adminPassword: 'test-only', razorpayKeyId: 'test', razorpayKeySecret: 'api-test',
+    razorpayWebhookSecret: 'hook-test', smtpHost: 'test', smtpUser: 'test', smtpPass: 'test',
+    mailFrom: 'shop@example.test', adminEmail: 'admin@example.test',
+  });
+  const mail: string[] = [];
+  t.mock.method(nodemailer, 'createTransport', () => ({
+    sendMail: async ({ subject }: { subject: string }) => mail.push(subject),
+  }));
+
+  const probe = createServer().listen(0, '127.0.0.1');
+  await once(probe, 'listening');
+  const port = (probe.address() as AddressInfo).port;
+  probe.close();
+  await once(probe, 'close');
+  const dir = await mkdtemp(join(tmpdir(), 'jummip-payment-test-'));
+  const mongo = spawn('mongod', ['--dbpath', dir, '--port', String(port), '--bind_ip', '127.0.0.1',
+    '--replSet', 'payments'], { stdio: ['ignore', 'pipe', 'inherit'] });
+  mongo.stdout.on('data', (chunk) => {
+    if (/"s"\s*:\s*"[EF]"/.test(chunk.toString())) console.error(chunk.toString());
+  });
+  const exited = once(mongo, 'close');
+  t.after(async () => {
+    await mongoose.disconnect();
+    mongo.kill();
+    await exited;
+    await rm(dir, { recursive: true, force: true, maxRetries: 5 });
+  });
+  const uri = `mongodb://127.0.0.1:${port}/payments_test`;
+  const client = new mongoose.mongo.MongoClient(`${uri}?directConnection=true`, { serverSelectionTimeoutMS: 45000 });
+  try {
+    const admin = client.db('admin');
+    const options = await admin.command({ getCmdLineOpts: 1 });
+    assert.equal(options.parsed.storage.dbPath, dir);
+    await admin.command({ replSetInitiate: { _id: 'payments', members: [{ _id: 0, host: `127.0.0.1:${port}` }] } });
+  } finally {
+    await client.close();
+  }
+  await mongoose.connect(`${uri}?replicaSet=payments`);
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.close(); });
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api`;
+  const http = globalThis.fetch;
+  const customer = await Customer.create({
+    name: 'Test', email: 'test@example.test', phone: '9000000000', passwordHash: 'unused',
+  });
+  const product = await Product.create({
+    name: 'Test', slug: 'test', price: 10000, description: 'Test', category: new mongoose.Types.ObjectId(),
+    variants: [{ size: 'M', colour: 'Red', colourHex: '#ff0000', stock: 5 }],
+  });
+  const checkoutToken = 'test-checkout-token';
+  const captured = {
+    id: 'pay_test', order_id: 'order_test', amount: 19900, currency: 'INR',
+    status: 'captured', captured: true, amount_refunded: 0,
+  };
+  let attempts: typeof captured[] | null = [captured];
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    assert.equal(url, 'https://api.razorpay.com/v1/orders/order_test/payments');
+    if (!attempts) return new Response(null, { status: 503 });
+    return Response.json({ count: attempts.length, items: attempts });
+  });
+  const reset = async () => {
+    mail.length = 0;
+    attempts = [captured];
+    await Order.deleteOne({ orderNumber: 'JMP-TEST' });
+    await Order.create({
+      orderNumber: 'JMP-TEST', customerId: customer._id, customer: customer.toObject(),
+      deliveryAddress: { line1: 'Test', city: 'Pune', state: 'Maharashtra', pincode: '411001' },
+      items: [{ productId: product._id, productName: 'Test', productSlug: 'test', productImage: '/test.jpg',
+        size: 'M', colour: 'Red', quantity: 1, priceAtPurchase: 10000 }],
+      checkoutToken, razorpayOrderId: captured.order_id, subtotal: 10000, shipping: 9900, total: captured.amount,
+    });
+  };
+  const sign = (body: string, secret: string) => createHmac('sha256', secret).update(body).digest('hex');
+  const webhook = (payment = captured, event = 'payment.captured', secret = 'hook-test') => {
+    const body = JSON.stringify({ event, payload: {
+      payment: { entity: payment },
+      order: { entity: { id: captured.order_id, status: 'paid', amount_paid: captured.amount, currency: 'INR' } },
+    } }, null, 2);
+    return http(`${base}/webhooks/razorpay`, {
+      method: 'POST', body, headers: { 'Content-Type': 'application/json', 'X-Razorpay-Signature': sign(body, secret) },
+    });
+  };
+  const post = (path: string, body: object = {}, token = '') => http(`${base}/orders/JMP-TEST/${path}`, {
+    method: 'POST', body: JSON.stringify({ checkoutToken, ...body }),
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+  });
+  const callback = {
+    razorpayPaymentId: captured.id, razorpayOrderId: captured.order_id,
+    razorpaySignature: sign('order_test|pay_test', 'api-test'),
+  };
+
+  await t.test('rejects incorrect signatures, amount, currency and non-captured events', async () => {
+    await reset();
+    config.razorpayWebhookSecret = '';
+    const unavailable = await webhook();
+    config.razorpayWebhookSecret = 'hook-test';
+    assert.equal(unavailable.status, 503);
+    assert.equal((await webhook(captured, 'payment.captured', 'api-test')).status, 401);
+    assert.equal((await post('payment', { ...callback, razorpaySignature: 'invalid' })).status, 400);
+    assert.equal((await webhook({ ...captured, order_id: 'order_other' }, 'order.paid')).status, 400);
+    assert.equal((await webhook({ ...captured, amount: 1 })).status, 409);
+    assert.equal((await webhook({ ...captured, currency: 'USD' })).status, 409);
+    assert.equal((await webhook({ ...captured, captured: false, status: 'authorized' })).status, 409);
+    assert.equal((await webhook(captured, 'payment.failed')).status, 204);
+    assert.equal((await Order.findOne().orFail()).paymentStatus, 'pending');
+    assert.equal(mail.length, 0);
+  });
+
+  await t.test('an unavailable payment API cannot cancel an uncertain order', async () => {
+    await reset();
+    attempts = null;
+    assert.ok((await post('cancel')).status >= 500);
+    const order = await Order.findOne().orFail();
+    assert.equal(order.paymentStatus, 'pending');
+    assert.equal(order.stockReleased, false);
+    assert.equal((await webhook(captured, 'order.paid')).status, 204);
+    assert.equal((await Order.findOne().orFail()).paymentStatus, 'paid');
+  });
+
+  await t.test('webhook alone recovers a closed browser; retries cannot reset shipping', async () => {
+    await reset();
+    assert.equal((await webhook()).status, 204);
+    const order = await Order.findOne().orFail();
+    assert.equal(order.paymentStatus, 'paid');
+    assert.equal(order.orderStatus, 'confirmed');
+    assert.equal(order.razorpayPaymentId, captured.id);
+    await Order.updateOne({}, { orderStatus: 'processing' });
+    assert.equal((await webhook(captured, 'order.paid')).status, 204);
+    assert.equal((await Order.findOne().orFail()).orderStatus, 'processing');
+    assert.equal(mail.length, 2);
+  });
+
+  await t.test('concurrent callbacks, dismiss and webhooks confirm once', async () => {
+    await reset();
+    const results = await Promise.all([post('payment', callback), post('cancel'), webhook(), webhook(captured, 'order.paid')]);
+    assert.deepEqual(results.map((r) => r.status), [200, 200, 204, 204]);
+    assert.equal((await Order.findOne().orFail()).paymentStatus, 'paid');
+    assert.equal((await Product.findOne().orFail()).variants[0].stock, 5);
+    assert.equal(mail.length, 2);
+  });
+
+  await t.test('authorization alone stays pending; signed-in owner can recover the capture', async () => {
+    await reset();
+    attempts = [{ ...captured, status: 'authorized', captured: false }];
+    assert.equal((await post('payment', callback)).status, 202);
+    assert.equal((await post('cancel')).status, 202);
+    assert.equal((await Order.findOne().orFail()).paymentStatus, 'pending');
+    assert.equal((await post('reconcile')).status, 401);
+    attempts = [captured];
+    const response = await post('reconcile', {}, signCustomerToken(customer.id));
+    assert.equal((await response.json()).data.paymentStatus, 'paid');
+    assert.equal(mail.length, 2);
+  });
+
+  await t.test('duplicate dismiss releases once; late payment needs review, not fulfilment', async () => {
+    await reset();
+    attempts = [];
+    const results = await Promise.all([post('cancel'), post('cancel')]);
+    assert.deepEqual(results.map((r) => r.status), [200, 200]);
+    assert.equal((await webhook()).status, 204);
+    assert.equal((await webhook()).status, 204);
+    const order = await Order.findOne().orFail();
+    assert.equal(order.orderStatus, 'cancelled');
+    assert.equal(order.paymentStatus, 'paid');
+    assert.equal(order.lateCapture, true);
+    assert.equal((await Product.findOne().orFail()).variants[0].stock, 6);
+    assert.deepEqual(mail, ['Refund review needed: JMP-TEST']);
+  });
+});

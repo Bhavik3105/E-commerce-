@@ -32,7 +32,7 @@ export async function recordCapture(order: OrderDoc, payment: RazorpayPayment): 
   // The callback, status checks and both webhook types can race. Only the winner sends mail.
   const confirmed = await Order.findOneAndUpdate(
     { ...match, paymentStatus: 'pending', orderStatus: 'pending', stockReleased: false },
-    { $set: { ...paid, orderStatus: 'confirmed' } },
+    { $set: { ...paid, orderStatus: 'confirmed' }, $unset: { reservationCheckAt: 1 } },
     { returnDocument: 'after' }
   );
   if (confirmed) {

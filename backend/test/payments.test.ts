@@ -13,6 +13,7 @@ import nodemailer from 'nodemailer';
 import { app } from '../src/app';
 import { config } from '../src/config';
 import { signCustomerToken } from '../src/lib/customer-auth';
+import { checkExpiredReservations } from '../src/lib/reservations';
 import { Customer } from '../src/models/Customer';
 import { Order } from '../src/models/Order';
 import { Product } from '../src/models/Product';
@@ -68,6 +69,7 @@ test('Razorpay payment recovery', async (t) => {
   });
   const product = await Product.create({
     name: 'Test', slug: 'test', price: 10000, description: 'Test', category: new mongoose.Types.ObjectId(),
+    images: [{ url: '/test.jpg', alt: 'Test' }],
     variants: [{ size: 'M', colour: 'Red', colourHex: '#ff0000', stock: 5 }],
   });
   const checkoutToken = 'test-checkout-token';
@@ -76,7 +78,11 @@ test('Razorpay payment recovery', async (t) => {
     status: 'captured', captured: true, amount_refunded: 0,
   };
   let attempts: typeof captured[] | null = [captured];
-  t.mock.method(globalThis, 'fetch', async (url: string) => {
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url === 'https://api.razorpay.com/v1/orders') {
+      const { amount, currency } = JSON.parse(String(init.body));
+      return Response.json({ id: captured.order_id, amount, currency });
+    }
     assert.equal(url, 'https://api.razorpay.com/v1/orders/order_test/payments');
     if (!attempts) return new Response(null, { status: 503 });
     return Response.json({ count: attempts.length, items: attempts });
@@ -188,5 +194,91 @@ test('Razorpay payment recovery', async (t) => {
     assert.equal(order.lateCapture, true);
     assert.equal((await Product.findOne().orFail()).variants[0].stock, 6);
     assert.deepEqual(mail, ['Refund review needed: JMP-TEST']);
+  });
+
+  const now = new Date();
+  const later = (minutes: number) => new Date(now.getTime() + minutes * 60_000);
+  const stock = async () => (await Product.findById(product._id).orFail()).variants[0].stock;
+  const dueOrder = async () => {
+    await reset();
+    await Order.updateOne({ orderNumber: 'JMP-TEST' }, { reservationCheckAt: now });
+  };
+
+  await t.test('only new checkouts with a deadline expire; two workers restore the exact quantity once', async () => {
+    await reset();
+    attempts = [];
+    const before = await stock();
+    const response = await http(`${base}/orders`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${signCustomerToken(customer.id)}` },
+      body: JSON.stringify({
+        customer: { name: customer.name, email: customer.email, phone: customer.phone },
+        deliveryAddress: { line1: 'Test Home', city: 'Pune', state: 'Maharashtra', pincode: '411001' },
+        items: [{ productId: product.id, size: 'M', colour: 'Red', quantity: 2 }],
+      }),
+    });
+    assert.equal(response.status, 201);
+    const { data, payment } = await response.json();
+    assert.equal(payment.timeout, 25 * 60);
+    assert.equal(await stock(), before - 2);
+    await checkExpiredReservations(later(29));
+    assert.equal(await stock(), before - 2);
+    await Promise.all([checkExpiredReservations(later(31)), checkExpiredReservations(later(31))]);
+    await checkExpiredReservations(later(60));
+    assert.equal(await stock(), before);
+    const expired = await Order.findOne({ orderNumber: data.orderNumber }).orFail();
+    assert.equal(expired.orderStatus, 'cancelled');
+    assert.equal(expired.stockReleased, true);
+    assert.ok(expired.reservationExpiredAt);
+    assert.equal((await Order.findOne({ orderNumber: 'JMP-TEST' }).orFail()).orderStatus, 'pending');
+    await Order.deleteOne({ _id: expired._id });
+  });
+
+  await t.test('outages and in-flight attempts hold stock; a later capture confirms the order', async () => {
+    await dueOrder();
+    const before = await stock();
+    attempts = null;
+    await checkExpiredReservations(now);
+    attempts = [{ ...captured, status: 'created', captured: false }];
+    await checkExpiredReservations(later(5));
+    attempts = [{ ...captured, status: 'authorized', captured: false }];
+    await checkExpiredReservations(later(10));
+    assert.equal((await Order.findOne().orFail()).paymentStatus, 'pending');
+    attempts = [captured];
+    await checkExpiredReservations(later(15));
+    assert.equal((await Order.findOne().orFail()).paymentStatus, 'paid');
+    assert.equal(await stock(), before);
+    assert.equal(mail.length, 2);
+  });
+
+  await t.test('failed attempts, dismissal and expiry racing cannot double-restock', async () => {
+    await dueOrder();
+    const before = await stock();
+    attempts = [{ ...captured, status: 'failed', captured: false }];
+    await Promise.all([checkExpiredReservations(now), post('cancel')]);
+    assert.equal(await stock(), before + 1);
+    assert.equal((await Order.findOne().orFail()).paymentStatus, 'failed');
+  });
+
+  await t.test('a checkout interrupted before Razorpay setup releases its reservation', async () => {
+    await dueOrder();
+    const before = await stock();
+    await Order.updateOne({ orderNumber: 'JMP-TEST' }, { $unset: { razorpayOrderId: 1 } });
+    await checkExpiredReservations(now);
+    assert.equal(await stock(), before + 1);
+  });
+
+  await t.test('missing variants roll back the entire release and remain retryable', async () => {
+    await dueOrder();
+    const before = await stock();
+    attempts = [];
+    const order = await Order.findOne().orFail();
+    await Order.updateOne({ _id: order._id }, { $push: { items: { ...order.items[0].toObject(), size: 'Removed' } } });
+    await checkExpiredReservations(now);
+    assert.equal(await stock(), before);
+    assert.equal((await Order.findById(order._id).orFail()).stockReleased, false);
+    await Order.updateOne({ _id: order._id }, { $pull: { items: { size: 'Removed' } } });
+    await checkExpiredReservations(later(5));
+    assert.equal(await stock(), before + 1);
   });
 });

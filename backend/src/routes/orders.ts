@@ -3,12 +3,13 @@ import { Router } from 'express';
 import mongoose from 'mongoose';
 import { z } from 'zod';
 import { config } from '../config';
-import { Order, toPublicOrder, type OrderDoc } from '../models/Order';
+import { Order, toPublicOrder } from '../models/Order';
 import { Product, unitPrice, type ProductDoc } from '../models/Product';
 import { requireDb } from '../middleware/error';
 import { shippingFor } from '../lib/shipping';
 import { RazorpayError, createRazorpayOrder, paymentSignatureMatches, razorpayConfigured } from '../lib/razorpay';
 import { reconcilePayment } from '../lib/payments';
+import { cancelPendingOrder, reservationDuration } from '../lib/reservations';
 import { requireCustomer } from '../lib/customer-auth';
 
 const orderItemSchema = z.object({
@@ -47,30 +48,6 @@ function tokensMatch(stored: string, given: string): boolean {
   const right = Buffer.from(given);
   if (left.length !== right.length) return false;
   return crypto.timingSafeEqual(left, right);
-}
-
-async function cancelPendingOrder(order: OrderDoc) {
-  // Claim the pending order before returning stock. A concurrent capture must not be overwritten.
-  return mongoose.connection.transaction(async (session) => {
-    const cancelled = await Order.findOneAndUpdate(
-      { _id: order._id, paymentStatus: 'pending', orderStatus: 'pending', stockReleased: false },
-      { $set: { paymentStatus: 'failed', orderStatus: 'cancelled', stockReleased: true } },
-      { session, returnDocument: 'after' }
-    );
-    if (!cancelled) return Order.findById(order._id).session(session).orFail();
-    for (const item of cancelled.items) {
-      const result = await Product.updateOne(
-        {
-          _id: item.productId,
-          variants: { $elemMatch: { size: item.size, colour: item.colour } },
-        },
-        { $inc: { 'variants.$.stock': item.quantity } },
-        { session }
-      );
-      if (result.modifiedCount !== 1) throw new Error('Could not restore reserved stock');
-    }
-    return cancelled;
-  });
 }
 
 function orderNumber(): string {
@@ -272,6 +249,7 @@ orderRouter.post('/', requireDb, requireCustomer, async (req, res, next) => {
               total,
               notes: input.notes,
               checkoutToken: crypto.randomBytes(24).toString('hex'),
+              reservationCheckAt: new Date(Date.now() + reservationDuration),
             },
           ],
           { session }
@@ -296,15 +274,28 @@ orderRouter.post('/', requireDb, requireCustomer, async (req, res, next) => {
         return;
       }
 
-      saved.razorpayOrderId = razorpayOrder.id;
-      await saved.save();
+      // Never issue a payment session if the reservation expired during setup.
+      const linked = await Order.findOneAndUpdate(
+        {
+          _id: saved._id, orderStatus: 'pending', paymentStatus: 'pending', stockReleased: false,
+          razorpayOrderId: null, reservationCheckAt: saved.reservationCheckAt,
+        },
+        { $set: { razorpayOrderId: razorpayOrder.id, reservationCheckAt: new Date(Date.now() + reservationDuration) } },
+        { returnDocument: 'after' }
+      );
+      if (!linked) {
+        res.status(409).json({ message: 'This checkout expired. Please start again from your cart.' });
+        return;
+      }
       res.status(201).json({
-        data: toPublicOrder(saved),
+        data: toPublicOrder(linked),
         payment: {
           keyId: config.razorpayKeyId,
           orderId: razorpayOrder.id,
           amount: razorpayOrder.amount,
           currency: razorpayOrder.currency,
+          // Leave five minutes for in-flight payments to settle before the first check.
+          timeout: reservationDuration / 1000 - 300,
           checkoutToken: saved.checkoutToken,
         },
       });

@@ -8,6 +8,7 @@ type RazorpayOptions = {
   key: string;
   amount: number;
   currency: string;
+  timeout: number;
   name: string;
   description: string;
   order_id: string;

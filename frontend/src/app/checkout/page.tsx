@@ -20,6 +20,7 @@ type PaymentSession = {
   orderId: string;
   amount: number;
   currency: string;
+  timeout: number;
   checkoutToken: string;
 };
 
@@ -131,6 +132,7 @@ export default function CheckoutPage() {
       key: payment.keyId,
       amount: payment.amount,
       currency: payment.currency,
+      timeout: payment.timeout,
       name: 'Jummip',
       description: `Order ${orderNumber}`,
       order_id: payment.orderId,

@@ -61,9 +61,16 @@ const orderSchema = new Schema(
     lateCapture: { type: Boolean, default: false },
     checkoutToken: { type: String },
     stockReleased: { type: Boolean, default: false },
+    reservationCheckAt: { type: Date },
+    reservationExpiredAt: { type: Date },
   },
   { timestamps: true }
 );
+
+// Index due checks without deleting the order or its payment history.
+orderSchema.index({ reservationCheckAt: 1 }, {
+  partialFilterExpression: { reservationCheckAt: { $exists: true }, paymentStatus: 'pending', orderStatus: 'pending', stockReleased: false },
+});
 
 export type OrderDoc = InferSchemaType<typeof orderSchema> & {
   _id: mongoose.Types.ObjectId;
@@ -97,7 +104,9 @@ export function toPublicOrder(doc: OrderDoc) {
     orderStatus: doc.orderStatus,
     shipmentStatus: doc.shipmentStatus,
     cancelReason: doc.cancelReason ?? null,
-    cancelReasonLabel: doc.lateCapture ? 'Payment arrived after cancellation.' : cancelReasonLabel(doc.cancelReason),
+    cancelReasonLabel: doc.lateCapture ? 'Payment arrived after cancellation.'
+      : doc.reservationExpiredAt ? 'The checkout reservation expired before payment was confirmed.'
+      : cancelReasonLabel(doc.cancelReason),
     refundNote: doc.lateCapture
       ? 'This payment needs a refund review. Please contact the store with your order number.'
       : doc.orderStatus === 'cancelled' && doc.paymentStatus === 'paid' ? refundNote : null,

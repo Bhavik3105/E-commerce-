@@ -3,6 +3,7 @@ import cors from 'cors';
 import { config } from './config';
 import { connectDb } from './db';
 import { uploadDir } from './lib/upload';
+import { runReservationCheckIfDue } from './lib/reservations';
 import { Product } from './models/Product';
 import { healthRouter } from './routes/health';
 import { categoryRouter } from './routes/categories';
@@ -19,6 +20,11 @@ import { errorHandler, notFound, requireDb } from './middleware/error';
 export const app = express();
 
 let connecting: Promise<void> | null = null;
+// A developer or preview instance may be pointed at a shared database.
+const sweepReservations = (process.env.VERCEL_ENV ?? process.env.NODE_ENV) === 'production';
+if (sweepReservations) {
+  setInterval(runReservationCheckIfDue, 60_000).unref();
+}
 
 export function warmDb() {
   if (!config.mongoUri || connecting) return;
@@ -37,6 +43,8 @@ app.use(async (_req, _res, next) => {
   try {
     warmDb();
     if (connecting) await connecting;
+    // Catch up when a sleeping container wakes without blocking the request.
+    if (sweepReservations) runReservationCheckIfDue();
     next();
   } catch (err) {
     connecting = null;

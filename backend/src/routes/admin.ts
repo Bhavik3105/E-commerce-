@@ -12,9 +12,10 @@ import { Reel, toPublicReel } from '../models/Reel';
 import { SpecialOffer, defaultSpecialOffer, toPublicSpecialOffer } from '../models/SpecialOffer';
 import { instagramReelCode } from '../lib/instagram-reel';
 import { Customer } from '../models/Customer';
-import { Order, toPublicOrder, type OrderDoc } from '../models/Order';
+import { Order, toAdminOrder, toPublicOrder } from '../models/Order';
 import { Product, toPublicProduct, type ProductDoc } from '../models/Product';
-import { cancelReasonLabel, cancelReasonValues, refundNote } from '../lib/cancel-reasons';
+import { cancelReasonLabel, cancelReasonValues } from '../lib/cancel-reasons';
+import { cancelPaidOrder, issueRefund, syncRefund } from '../lib/refunds';
 import { mailConfigured, sendOrderCancelledEmail, sendOrderStatusEmail } from '../lib/mail';
 import type { Types } from 'mongoose';
 
@@ -93,8 +94,8 @@ adminRouter.get('/leads', requireAdmin, requireDb, async (_req, res, next) => {
 
 adminRouter.get('/orders', requireAdmin, requireDb, async (_req, res, next) => {
   try {
-    const orders = await Order.find({ paymentStatus: 'paid' }).sort({ createdAt: -1 }).limit(100);
-    res.json({ data: orders.map((order) => toPublicOrder(order)) });
+    const orders = await Order.find({ paymentStatus: { $in: ['paid', 'refunded'] } }).sort({ createdAt: -1 }).limit(100);
+    res.json({ data: orders.map((order) => toAdminOrder(order)) });
   } catch (err) {
     next(err);
   }
@@ -108,24 +109,28 @@ adminRouter.patch('/orders/:orderNumber', requireAdmin, requireDb, async (req, r
       return;
     }
     const orderNumber = Array.isArray(req.params.orderNumber) ? req.params.orderNumber[0] : req.params.orderNumber;
-    const order = await Order.findOne({ orderNumber, paymentStatus: 'paid' });
-    if (!order) {
+    const existing = await Order.findOne({ orderNumber, paymentStatus: { $in: ['paid', 'refunded'] } });
+    if (!existing) {
       res.status(404).json({ message: 'Order not found' });
       return;
     }
-    if (order.orderStatus === 'cancelled') {
-      res.status(409).json({ message: 'This order is cancelled.' });
-      return;
-    }
-    const changed = order.shipmentStatus !== parsed.data.shipmentStatus;
-    order.shipmentStatus = parsed.data.shipmentStatus;
-    order.orderStatus =
+    const changed = existing.shipmentStatus !== parsed.data.shipmentStatus;
+    const orderStatus =
       parsed.data.shipmentStatus === 'delivered'
         ? 'completed'
         : parsed.data.shipmentStatus === 'shipped'
           ? 'processing'
           : 'confirmed';
-    await order.save();
+    // Conditional so a status change cannot reopen an order cancelled at the same moment.
+    const order = await Order.findOneAndUpdate(
+      { _id: existing._id, paymentStatus: 'paid', orderStatus: { $ne: 'cancelled' } },
+      { $set: { shipmentStatus: parsed.data.shipmentStatus, orderStatus } },
+      { returnDocument: 'after' }
+    );
+    if (!order) {
+      res.status(409).json({ message: 'This order is cancelled.' });
+      return;
+    }
     let emailed = false;
     if (changed && mailConfigured()) {
       try {
@@ -135,7 +140,7 @@ adminRouter.patch('/orders/:orderNumber', requireAdmin, requireDb, async (req, r
         console.error('Order status email failed');
       }
     }
-    res.json({ data: toPublicOrder(order), emailed });
+    res.json({ data: toAdminOrder(order), emailed });
   } catch (err) {
     next(err);
   }
@@ -145,20 +150,6 @@ const cancelBody = z.object({
   reason: z.enum(cancelReasonValues),
 });
 
-async function releaseStock(order: OrderDoc): Promise<void> {
-  if (order.stockReleased) return;
-  for (const item of order.items) {
-    await Product.updateOne(
-      {
-        _id: item.productId,
-        variants: { $elemMatch: { size: item.size, colour: item.colour } },
-      },
-      { $inc: { 'variants.$.stock': item.quantity } }
-    );
-  }
-  order.stockReleased = true;
-}
-
 adminRouter.post('/orders/:orderNumber/cancel', requireAdmin, requireDb, async (req, res, next) => {
   try {
     const parsed = cancelBody.safeParse(req.body);
@@ -167,7 +158,7 @@ adminRouter.post('/orders/:orderNumber/cancel', requireAdmin, requireDb, async (
       return;
     }
     const orderNumber = Array.isArray(req.params.orderNumber) ? req.params.orderNumber[0] : req.params.orderNumber;
-    const order = await Order.findOne({ orderNumber, paymentStatus: 'paid' });
+    const order = await Order.findOne({ orderNumber, paymentStatus: { $in: ['paid', 'refunded'] } });
     if (!order) {
       res.status(404).json({ message: 'Order not found' });
       return;
@@ -176,25 +167,64 @@ adminRouter.post('/orders/:orderNumber/cancel', requireAdmin, requireDb, async (
       res.status(409).json({ message: 'This order is already cancelled.' });
       return;
     }
+    if (order.shipmentStatus !== 'not_shipped') {
+      res.status(409).json({ message: 'Shipped or delivered orders cannot be cancelled. Handle them as a return.' });
+      return;
+    }
+    if (!order.razorpayPaymentId) {
+      res.status(409).json({ message: 'This order has no Razorpay payment ID, so it cannot be refunded here.' });
+      return;
+    }
     const reason = cancelReasonLabel(parsed.data.reason);
     if (!reason) {
       res.status(400).json({ message: 'Choose why this order is being cancelled.' });
       return;
     }
-    await releaseStock(order);
-    order.orderStatus = 'cancelled';
-    order.cancelReason = parsed.data.reason;
-    await order.save();
+    const cancelled = await cancelPaidOrder(order, parsed.data.reason);
+    if (!cancelled) {
+      res.status(409).json({ message: 'This order just changed. Reload the page and check it again.' });
+      return;
+    }
+    const updated = await issueRefund(cancelled);
+    const details = toPublicOrder(updated);
     let emailed = false;
     if (mailConfigured()) {
       try {
-        await sendOrderCancelledEmail(toPublicOrder(order), reason);
+        await sendOrderCancelledEmail(details, reason, details.refundNote ?? '');
         emailed = true;
       } catch (err) {
         console.error('Order cancellation email failed');
       }
     }
-    res.json({ data: toPublicOrder(order), emailed, refundNote });
+    res.json({ data: toAdminOrder(updated), emailed, refundNote: details.refundNote });
+  } catch (err) {
+    next(err);
+  }
+});
+
+adminRouter.post('/orders/:orderNumber/refund', requireAdmin, requireDb, async (req, res, next) => {
+  try {
+    const action = z.object({ action: z.enum(['issue', 'check']) }).safeParse(req.body);
+    if (!action.success) {
+      res.status(400).json({ message: 'Choose a refund action.' });
+      return;
+    }
+    const orderNumber = Array.isArray(req.params.orderNumber) ? req.params.orderNumber[0] : req.params.orderNumber;
+    const order = await Order.findOne({ orderNumber, paymentStatus: { $in: ['paid', 'refunded'] } });
+    if (!order) {
+      res.status(404).json({ message: 'Order not found' });
+      return;
+    }
+    if (order.orderStatus !== 'cancelled' || !order.razorpayPaymentId) {
+      res.status(409).json({ message: 'Only cancelled orders with a Razorpay payment can be refunded here.' });
+      return;
+    }
+    try {
+      const updated = action.data.action === 'issue' ? await issueRefund(order) : await syncRefund(order);
+      res.json({ data: toAdminOrder(updated) });
+    } catch {
+      res.status(503).json({ message: 'Could not reach Razorpay. Please try again.' });
+    }
   } catch (err) {
     next(err);
   }

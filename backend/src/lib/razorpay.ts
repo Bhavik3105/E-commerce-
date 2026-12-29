@@ -88,3 +88,67 @@ export async function fetchOrderPayments(orderId: string): Promise<RazorpayPayme
   }
   return result.data.items;
 }
+
+const razorpayRefund = z.object({
+  id: z.string().min(1),
+  payment_id: z.string().min(1),
+  amount: z.number().int().positive(),
+  currency: z.string().min(1),
+  status: z.enum(['pending', 'processed', 'failed']),
+  receipt: z.string().nullish(),
+  acquirer_data: z.unknown().optional(),
+});
+
+export type RazorpayRefund = z.infer<typeof razorpayRefund>;
+
+const refundList = z.object({ count: z.number().int(), items: z.array(razorpayRefund) });
+
+export function refundReference(refund: RazorpayRefund): string | undefined {
+  const data = refund.acquirer_data;
+  if (!data || typeof data !== 'object') return undefined;
+  for (const field of ['rrn', 'arn', 'utr']) {
+    const value = (data as Record<string, unknown>)[field];
+    if (typeof value === 'string' && value) return value;
+  }
+  return undefined;
+}
+
+export async function fetchPaymentRefunds(paymentId: string): Promise<RazorpayRefund[]> {
+  if (!razorpayConfigured()) throw new RazorpayError('Payments are not configured.', 503);
+  const response = await fetch(
+    `https://api.razorpay.com/v1/payments/${encodeURIComponent(paymentId)}/refunds?count=100`,
+    { headers: { Authorization: authorization() }, signal: AbortSignal.timeout(5000) }
+  );
+  const result = refundList.safeParse(response.ok ? await response.json() : null);
+  if (!result.success || result.data.count !== result.data.items.length || result.data.items.length >= 100 ||
+      result.data.items.some((refund) => refund.payment_id !== paymentId || refund.currency !== 'INR')) {
+    throw new RazorpayError('Refund status is unavailable.', 503);
+  }
+  return result.data.items;
+}
+
+/** Razorpay definitely refused this refund, so no money moved. */
+export class RefundRejected extends Error {}
+
+export async function createRefund(paymentId: string, amount: number, key: string): Promise<RazorpayRefund> {
+  if (!razorpayConfigured()) throw new RazorpayError('Payments are not configured.', 503);
+  const response = await fetch(`https://api.razorpay.com/v1/payments/${encodeURIComponent(paymentId)}/refund`, {
+    method: 'POST',
+    headers: { Authorization: authorization(), 'Content-Type': 'application/json', 'X-Refund-Idempotency': key },
+    body: JSON.stringify({ amount, speed: 'normal', receipt: key }),
+    signal: AbortSignal.timeout(8000),
+  });
+  const body = (await response.json().catch(() => ({}))) as { error?: { description?: string } };
+  if (response.status === 400 || response.status === 401 || response.status === 403 || response.status === 404) {
+    const reason = body.error?.description || 'Razorpay refused this refund.';
+    // These can mean an earlier copy of the same request exists or is still running.
+    if (/in progress|duplicate/i.test(reason)) throw new RazorpayError(reason, 503);
+    throw new RefundRejected(reason);
+  }
+  const result = razorpayRefund.safeParse(response.ok ? body : null);
+  if (!result.success || result.data.payment_id !== paymentId || result.data.amount !== amount ||
+      result.data.currency !== 'INR') {
+    throw new RazorpayError('Razorpay did not confirm the refund.', 503);
+  }
+  return result.data;
+}

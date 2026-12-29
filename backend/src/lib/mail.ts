@@ -1,6 +1,5 @@
 import nodemailer from 'nodemailer';
 import { config } from '../config';
-import { refundNote } from './cancel-reasons';
 
 export function mailConfigured(): boolean {
   return Boolean(config.smtpHost && config.smtpUser && config.smtpPass && config.mailFrom);
@@ -226,7 +225,7 @@ export async function sendAdminOrderEmail(order: MailOrder): Promise<void> {
   });
 }
 
-export async function sendOrderCancelledEmail(order: MailOrder, reason: string): Promise<void> {
+export async function sendOrderCancelledEmail(order: MailOrder, reason: string, refundNote: string): Promise<void> {
   if (!order.customer?.email) return;
   const customer = order.customer;
   const orderUrl = `${config.storeUrl}/order/${encodeURIComponent(order.orderNumber)}/status`;

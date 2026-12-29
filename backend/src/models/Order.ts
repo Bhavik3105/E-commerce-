@@ -1,5 +1,19 @@
 import mongoose, { Schema, type InferSchemaType } from 'mongoose';
-import { cancelReasonLabel, cancelReasonValues, refundNote } from '../lib/cancel-reasons';
+import { cancelReasonLabel, cancelReasonValues, refundNote, refundStatusNote, refundStatuses } from '../lib/cancel-reasons';
+
+const refundSchema = new Schema(
+  {
+    status: { type: String, enum: refundStatuses, required: true },
+    // Idempotency key and receipt for the current Razorpay request.
+    key: { type: String },
+    amount: { type: Number },
+    razorpayRefundId: { type: String },
+    reference: { type: String },
+    error: { type: String },
+    checkedAt: { type: Date },
+  },
+  { _id: false }
+);
 
 const orderItemSchema = new Schema(
   {
@@ -57,7 +71,9 @@ const orderSchema = new Schema(
     },
     notes: { type: String },
     razorpayOrderId: { type: String, index: true, sparse: true },
-    razorpayPaymentId: { type: String },
+    razorpayPaymentId: { type: String, index: true, sparse: true },
+    refund: { type: refundSchema },
+    unrestockedItems: { type: [String], default: undefined },
     lateCapture: { type: Boolean, default: false },
     checkoutToken: { type: String },
     stockReleased: { type: Boolean, default: false },
@@ -107,10 +123,23 @@ export function toPublicOrder(doc: OrderDoc) {
     cancelReasonLabel: doc.lateCapture ? 'Payment arrived after cancellation.'
       : doc.reservationExpiredAt ? 'The checkout reservation expired before payment was confirmed.'
       : cancelReasonLabel(doc.cancelReason),
-    refundNote: doc.lateCapture
-      ? 'This payment needs a refund review. Please contact the store with your order number.'
-      : doc.orderStatus === 'cancelled' && doc.paymentStatus === 'paid' ? refundNote : null,
+    refundStatus: doc.refund?.status ?? null,
+    refundNote: doc.refund?.status
+      ? refundStatusNote(doc.refund.status, doc.total, doc.refund.reference || doc.refund.razorpayRefundId)
+      : doc.lateCapture
+        ? 'This payment needs a refund review. Please contact the store with your order number.'
+        : doc.orderStatus === 'cancelled' && doc.paymentStatus === 'paid' ? refundNote : null,
     createdAt: doc.createdAt.toISOString(),
     updatedAt: doc.updatedAt.toISOString(),
+  };
+}
+
+export function toAdminOrder(doc: OrderDoc) {
+  return {
+    ...toPublicOrder(doc),
+    canRefund: Boolean(doc.razorpayPaymentId),
+    refundId: doc.refund?.razorpayRefundId ?? null,
+    refundError: doc.refund?.error ?? null,
+    unrestockedItems: doc.unrestockedItems ?? [],
   };
 }

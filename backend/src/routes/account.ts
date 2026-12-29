@@ -222,7 +222,7 @@ accountRouter.get('/orders', requireDb, requireCustomer, async (req, res, next) 
   try {
     const orders = await Order.find({
       customerId: req.customerAccount?.id,
-      paymentStatus: 'paid',
+      paymentStatus: { $in: ['paid', 'refunded'] },
     }).sort({ createdAt: -1 });
     res.json({ data: orders.map((order) => toPublicOrder(order)) });
   } catch (err) {

@@ -9,6 +9,7 @@ import { requireDb } from '../middleware/error';
 import { shippingFor } from '../lib/shipping';
 import { RazorpayError, createRazorpayOrder, paymentSignatureMatches, razorpayConfigured } from '../lib/razorpay';
 import { reconcilePayment } from '../lib/payments';
+import { refreshStaleRefund } from '../lib/refunds';
 import { cancelPendingOrder, reservationDuration } from '../lib/reservations';
 import { requireCustomer } from '../lib/customer-auth';
 
@@ -66,7 +67,7 @@ orderRouter.get('/:orderNumber', requireDb, requireCustomer, async (req, res, ne
       res.status(404).json({ message: 'Order not found' });
       return;
     }
-    res.json({ data: toPublicOrder(order) });
+    res.json({ data: toPublicOrder(await refreshStaleRefund(order)) });
   } catch (err) {
     next(err);
   }

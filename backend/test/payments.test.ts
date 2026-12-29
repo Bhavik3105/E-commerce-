@@ -14,6 +14,7 @@ import { app } from '../src/app';
 import { config } from '../src/config';
 import { signCustomerToken } from '../src/lib/customer-auth';
 import { checkExpiredReservations } from '../src/lib/reservations';
+import { adminToken } from '../src/lib/admin-auth';
 import { Customer } from '../src/models/Customer';
 import { Order } from '../src/models/Order';
 import { Product } from '../src/models/Product';
@@ -78,7 +79,31 @@ test('Razorpay payment recovery', async (t) => {
     status: 'captured', captured: true, amount_refunded: 0,
   };
   let attempts: typeof captured[] | null = [captured];
+  type FakeRefund = { id: string; payment_id: string; amount: number; currency: string; status: string; receipt: string | null };
+  let refunds: FakeRefund[] = [];
+  let refundMode: 'ok' | 'reject' | 'lost' | 'down' = 'ok';
+  const refundKeys: string[] = [];
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url === 'https://api.razorpay.com/v1/payments/pay_test/refunds?count=100') {
+      return Response.json({ count: refunds.length, items: refunds });
+    }
+    if (url === 'https://api.razorpay.com/v1/payments/pay_test/refund') {
+      const key = (init.headers as Record<string, string>)['X-Refund-Idempotency'];
+      refundKeys.push(key);
+      const { amount, receipt, speed } = JSON.parse(String(init.body));
+      assert.equal(speed, 'normal');
+      if (refundMode === 'down') return new Response(null, { status: 502 });
+      if (refundMode === 'reject') {
+        return Response.json({ error: { description: 'Your account does not have enough balance.' } }, { status: 400 });
+      }
+      let refund = refunds.find((entry) => entry.receipt === receipt);
+      if (!refund) {
+        refund = { id: `rfnd_${refunds.length}`, payment_id: 'pay_test', amount, currency: 'INR', status: 'pending', receipt };
+        refunds.push(refund);
+      }
+      if (refundMode === 'lost') throw new Error('timeout');
+      return Response.json(refund);
+    }
     if (url === 'https://api.razorpay.com/v1/orders') {
       const { amount, currency } = JSON.parse(String(init.body));
       return Response.json({ id: captured.order_id, amount, currency });
@@ -280,5 +305,105 @@ test('Razorpay payment recovery', async (t) => {
     await Order.updateOne({ _id: order._id }, { $pull: { items: { size: 'Removed' } } });
     await checkExpiredReservations(later(5));
     assert.equal(await stock(), before + 1);
+  });
+
+  const admin = (path: string, body?: object, method = 'POST') => http(`${base}/admin/orders${path}`, {
+    method, body: body && JSON.stringify(body),
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken()}` },
+  });
+  const cancel = () => admin('/JMP-TEST/cancel', { reason: 'customer_request' });
+  const refundAction = async (action: string) => (await (await admin('/JMP-TEST/refund', { action })).json()).data;
+  const paidOrder = async () => {
+    await reset();
+    refunds = [];
+    refundMode = 'ok';
+    refundKeys.length = 0;
+    await webhook();
+    mail.length = 0;
+  };
+  const refundHook = (event: string) => {
+    const body = JSON.stringify({ event, payload: { refund: { entity: refunds[0] } } });
+    return http(`${base}/webhooks/razorpay`, {
+      method: 'POST', body, headers: { 'Content-Type': 'application/json', 'X-Razorpay-Signature': sign(body, 'hook-test') },
+    });
+  };
+
+  await t.test('shipped and delivered orders cannot be cancelled', async () => {
+    await paidOrder();
+    const before = await stock();
+    for (const shipmentStatus of ['shipped', 'delivered']) {
+      assert.equal((await admin('/JMP-TEST', { shipmentStatus }, 'PATCH')).status, 200);
+      assert.equal((await cancel()).status, 409);
+    }
+    assert.equal(await stock(), before);
+    assert.equal(refunds.length, 0);
+  });
+
+  await t.test('cancelling twice refunds and restocks once; refunded orders stay visible', async () => {
+    await paidOrder();
+    const before = await stock();
+    const results = await Promise.all([cancel(), cancel()]);
+    assert.deepEqual(results.map((r) => r.status).sort(), [200, 409]);
+    assert.equal(await stock(), before + 1);
+    assert.equal(refunds.length, 1);
+    assert.equal(refunds[0].amount, captured.amount);
+    assert.deepEqual(mail, ['Your Jummip order JMP-TEST is cancelled']);
+    assert.equal((await Order.findOne().orFail()).refund?.status, 'pending');
+    assert.equal((await admin('/JMP-TEST', { shipmentStatus: 'shipped' }, 'PATCH')).status, 409);
+
+    refunds[0].status = 'processed';
+    assert.equal((await refundHook('refund.processed')).status, 204);
+    assert.equal((await refundHook('refund.created')).status, 204);
+    const list = (await (await admin('', undefined, 'GET')).json()).data;
+    assert.equal(list[0].paymentStatus, 'refunded');
+    assert.equal(list[0].refundStatus, 'processed');
+    const mine = await http(`${base}/account/orders`, { headers: { Authorization: `Bearer ${signCustomerToken(customer.id)}` } });
+    const [seen] = (await mine.json()).data;
+    assert.match(seen.refundNote, /has been processed/);
+    assert.equal(seen.refundError, undefined);
+  });
+
+  await t.test('a refused refund can be retried; concurrent retries refund once', async () => {
+    await paidOrder();
+    refundMode = 'reject';
+    const { data } = await (await cancel()).json();
+    assert.equal(data.refundStatus, 'failed');
+    assert.match(data.refundError, /balance/);
+    refundMode = 'ok';
+    await Promise.all([refundAction('issue'), refundAction('issue')]);
+    assert.equal(refunds.length, 1);
+    assert.equal((await refundAction('check')).refundStatus, 'pending');
+  });
+
+  await t.test('an unconfirmed refund reuses its key and is never duplicated', async () => {
+    await paidOrder();
+    refundMode = 'down';
+    assert.equal((await (await cancel()).json()).data.refundStatus, 'requested');
+    refundMode = 'lost';
+    assert.equal((await refundAction('issue')).refundStatus, 'requested');
+    assert.equal(refundKeys[0], refundKeys[1]);
+    assert.equal((await refundAction('issue')).refundStatus, 'pending');
+    assert.equal(refunds.length, 1);
+  });
+
+  await t.test('late payments wait for admin approval and only the remainder is refunded', async () => {
+    await reset();
+    refunds = [{ id: 'rfnd_manual', payment_id: 'pay_test', amount: 900, currency: 'INR', status: 'processed', receipt: null }];
+    refundMode = 'ok';
+    attempts = [];
+    await post('cancel');
+    await webhook();
+    assert.equal((await refundAction('check')).refundStatus, null);
+    assert.equal(refunds.length, 1);
+    assert.equal((await refundAction('issue')).refundStatus, 'pending');
+    assert.equal(refunds[1].amount, captured.amount - 900);
+  });
+
+  await t.test('a removed variant is flagged and does not block the refund', async () => {
+    await paidOrder();
+    await Order.updateOne({ orderNumber: 'JMP-TEST' }, { 'items.0.size': 'Removed' });
+    const { data } = await (await cancel()).json();
+    assert.equal(data.refundStatus, 'pending');
+    assert.equal(data.unrestockedItems.length, 1);
   });
 });

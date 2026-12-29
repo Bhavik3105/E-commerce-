@@ -175,7 +175,7 @@ export default function OrderStatusPage() {
     <div className="container py-8 max-w-3xl space-y-8">
       {/* ─── Status Banner ─── */}
       <div className="bg-white rounded-2xl border border-neutral-200 p-8 shadow-sm text-center space-y-4">
-        {isRefunded ? (
+        {isRefunded && !isCancelled ? (
           <h1 className="text-2xl font-bold">Payment refunded</h1>
         ) : isCancelled ? (
           <>
@@ -185,14 +185,16 @@ export default function OrderStatusPage() {
               </svg>
             </div>
             <span className="inline-block px-3 py-1 rounded-full text-xs font-semibold uppercase tracking-wider bg-red-50 text-red-700 border border-red-200">
-              Order cancelled
+              {isRefunded ? 'Order cancelled · Refunded' : 'Order cancelled'}
             </span>
             <h1 className="text-2xl sm:text-3xl font-bold text-neutral-900">This order was cancelled</h1>
             <p className="text-sm text-neutral-700 max-w-md mx-auto">
               <strong>Reason:</strong> {order.cancelReasonLabel || 'This order was cancelled.'}
             </p>
             <p className="text-sm font-medium text-neutral-900 max-w-md mx-auto">
-              {order.refundNote || 'If you were debited, contact the store with your order number before paying again.'}
+              {order.refundNote || (isRefunded
+                ? 'Your payment has been refunded.'
+                : 'If you were debited, contact the store with your order number before paying again.')}
             </p>
           </>
         ) : isPaid ? (

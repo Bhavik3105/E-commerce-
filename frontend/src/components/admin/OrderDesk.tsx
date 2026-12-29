@@ -19,7 +19,12 @@ const cancelReasons = [
   { value: 'payment_issue', label: 'There was a problem with the payment' },
 ] as const;
 
-const refundNote = 'Your money will be refunded within 2 working days.';
+const refundLabels = {
+  requested: 'Refund not confirmed',
+  pending: 'Refund in progress',
+  processed: 'Refund processed',
+  failed: 'Refund failed',
+} as const;
 
 const sorts = [
   { value: 'newest', label: 'Date, newest first' },
@@ -80,6 +85,17 @@ interface DeskOrder {
   cancelReason: CancelReason | null;
   cancelReasonLabel: string | null;
   refundNote: string | null;
+  refundStatus?: keyof typeof refundLabels | null;
+  canRefund?: boolean;
+  refundId?: string | null;
+  refundError?: string | null;
+  unrestockedItems?: string[];
+}
+
+function refundSummary(order: DeskOrder): string {
+  if (order.refundStatus === 'processed') return 'The refund was processed.';
+  if (order.refundStatus === 'pending') return 'The refund has started.';
+  return 'The refund is not complete. Check the order below.';
 }
 
 function statusLabel(value: ShipmentStatus): string {
@@ -270,40 +286,68 @@ export function OrderDesk({ token }: { token: string }) {
       setMessage('Choose why this order is being cancelled.');
       return;
     }
-    if (!window.confirm(`Cancel ${order.orderNumber}? The customer will be told: ${label}. ${refundNote}`)) return;
+    if (!window.confirm(
+      `Cancel ${order.orderNumber} and refund ${formatPrice(order.total)} to the customer through Razorpay?\n\nThe customer will be told: ${label}.`
+    )) return;
+    const body = await sendRefundAction(order, 'cancel', { reason });
+    if (!body) return;
+    setMessage(
+      `${order.orderNumber} cancelled. ${refundSummary(body.data)} ${
+        body.emailed ? 'The customer was emailed.' : 'The customer can see the reason on their order.'
+      }`
+    );
+  }
+
+  async function refund(order: DeskOrder, action: 'issue' | 'check') {
+    if (action === 'issue' && !window.confirm(
+      `Refund up to ${formatPrice(order.total)} for ${order.orderNumber} through Razorpay? Anything already refunded there is deducted.`
+    )) return;
+    const body = await sendRefundAction(order, 'refund', { action });
+    if (!body) return;
+    setMessage(
+      body.data.refundStatus
+        ? `${order.orderNumber}: ${refundLabels[body.data.refundStatus]}.`
+        : `${order.orderNumber}: Razorpay shows no full refund for this payment.`
+    );
+  }
+
+  async function sendRefundAction(order: DeskOrder, path: 'cancel' | 'refund', payload: object) {
     setCancelling(order.orderNumber);
     setMessage('');
-    const response = await fetch(`${apiBase()}/api/admin/orders/${order.orderNumber}/cancel`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify({ reason }),
-    });
-    const body = (await response.json().catch(() => ({}))) as {
-      data?: DeskOrder;
-      emailed?: boolean;
-      message?: string;
-    };
-    setCancelling('');
-    if (!response.ok || !body.data) {
-      setMessage(body.message || 'Could not cancel the order');
-      return;
+    try {
+      const response = await fetch(`${apiBase()}/api/admin/orders/${order.orderNumber}/${path}`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(payload),
+      });
+      const body = (await response.json().catch(() => ({}))) as {
+        data?: DeskOrder;
+        emailed?: boolean;
+        message?: string;
+      };
+      const data = body.data;
+      if (!response.ok || !data) {
+        setMessage(body.message || 'Could not complete this request. Reload the page to check the order.');
+        return null;
+      }
+      setOrders((current) => current.map((entry) => (entry.orderNumber === order.orderNumber ? data : entry)));
+      return { data, emailed: body.emailed };
+    } catch {
+      setMessage('Connection lost. Reload the page to check this order before trying again.');
+      return null;
+    } finally {
+      setCancelling('');
     }
-    setOrders((current) => current.map((entry) => (entry.orderNumber === order.orderNumber ? body.data! : entry)));
-    setMessage(
-      body.emailed
-        ? `${order.orderNumber} cancelled. The customer was emailed.`
-        : `${order.orderNumber} cancelled. The customer can see the reason on their order.`
-    );
   }
 
   if (loading) return <p className="mt-6 text-sm text-neutral-500">Loading orders…</p>;
 
   return (
     <div className="mt-6 space-y-4">
-      {message && <p className="text-sm text-neutral-700">{message}</p>}
+      {message && <p role="status" className="text-sm text-neutral-700">{message}</p>}
       {orders.length === 0 ? (
         <div className="rounded-2xl border border-neutral-200 bg-white p-6 text-sm text-neutral-500">
           No paid orders yet. A new order appears here after Razorpay confirms the payment.
@@ -435,7 +479,41 @@ export function OrderDesk({ token }: { token: string }) {
               <div className="mt-4 rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-900">
                 <p className="font-semibold">Cancelled</p>
                 <p className="mt-1">{order.cancelReasonLabel}</p>
-                <p className="mt-1">{order.refundNote}</p>
+                <div className="mt-3 rounded-lg border border-neutral-200 bg-white p-3 text-neutral-800">
+                  <p className="font-semibold">
+                    {order.refundStatus ? refundLabels[order.refundStatus] : 'No refund recorded'}
+                  </p>
+                  {order.refundStatus && <p className="mt-1">{order.refundNote}</p>}
+                  {order.refundId && <p className="mt-1 text-xs text-neutral-500">Razorpay refund ID: {order.refundId}</p>}
+                  {order.refundError && <p className="mt-1 font-medium text-red-700">{order.refundError}</p>}
+                  {order.unrestockedItems?.length ? (
+                    <p className="mt-1 font-medium text-amber-800">
+                      Stock was not restored because these items changed or were deleted: {order.unrestockedItems.join(', ')}. Update stock manually.
+                    </p>
+                  ) : null}
+                  {order.canRefund && order.refundStatus !== 'processed' && (
+                    <div className="mt-3 flex flex-wrap gap-2">
+                      {order.refundStatus !== 'pending' && (
+                        <button
+                          type="button"
+                          disabled={cancelling === order.orderNumber}
+                          onClick={() => void refund(order, 'issue')}
+                          className="rounded-lg bg-neutral-900 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50"
+                        >
+                          {order.refundStatus ? 'Retry refund' : 'Issue refund'}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={cancelling === order.orderNumber}
+                        onClick={() => void refund(order, 'check')}
+                        className="rounded-lg border border-neutral-300 px-4 py-2 text-sm font-semibold text-neutral-800 disabled:opacity-50"
+                      >
+                        {cancelling === order.orderNumber ? 'Working…' : 'Check refund status'}
+                      </button>
+                    </div>
+                  )}
+                </div>
               </div>
             ) : (
               <div className="mt-4 flex flex-wrap items-center gap-3">
@@ -466,6 +544,12 @@ export function OrderDesk({ token }: { token: string }) {
                 >
                   {saving === order.orderNumber ? 'Saving…' : 'Save status'}
                 </button>
+                {order.shipmentStatus !== 'not_shipped' ? (
+                  <p className="text-sm text-neutral-500">
+                    Shipped and delivered orders cannot be cancelled. Handle them as a return.
+                  </p>
+                ) : (
+                <>
                 <label className="text-sm font-medium text-neutral-700">
                   Cancel reason
                   <select
@@ -492,8 +576,10 @@ export function OrderDesk({ token }: { token: string }) {
                   onClick={() => void cancel(order)}
                   className="rounded-lg border border-red-300 px-4 py-2 text-sm font-semibold text-red-700 disabled:opacity-50"
                 >
-                  {cancelling === order.orderNumber ? 'Cancelling…' : 'Cancel order'}
+                  {cancelling === order.orderNumber ? 'Cancelling…' : 'Cancel and refund'}
                 </button>
+                </>
+                )}
               </div>
             )}
             <div className="mt-3">
